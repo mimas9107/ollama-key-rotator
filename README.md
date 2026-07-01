@@ -3,7 +3,7 @@ name: "ollama-key-rotator"
 description: "opencode plugin: rotate multiple Ollama Cloud API keys with human-like cadence and adaptive backoff"
 created_date: "2026/07/01 03:50:00"
 modified_date: "2026/07/01 07:50:00"
-project_version: "0.1.0"
+project_version: "0.2.0"
 document_version: "1.1.0"
 agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free"]
 ---
