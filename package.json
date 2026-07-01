@@ -1,0 +1,21 @@
+{
+  "name": "ollama-key-rotator",
+  "version": "0.1.0",
+  "description": "opencode plugin: rotate multiple Ollama Cloud API keys with human-like cadence and adaptive backoff",
+  "type": "module",
+  "main": "src/ollama-key-rotator.ts",
+  "scripts": {
+    "test": "bun test tests/",
+    "typecheck": "bunx tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.5.0"
+  },
+  "peerDependencies": {
+    "@opencode-ai/plugin": "*"
+  },
+  "engines": {
+    "bun": ">=1.1.0"
+  }
+}

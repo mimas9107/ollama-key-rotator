@@ -1,0 +1,172 @@
+---
+name:          "README-ollama-key-rotator.md"
+description:   "opencode plugin: rotate multiple Ollama Cloud API keys with human-like cadence and adaptive backoff"
+created_date:  "2026/07/01 03:50:00"
+modified_date: "2026/07/01 03:50:00"
+project_version: "1.0.0"
+document_version: "1.0.0"
+agent_sign: ['human/mimas', 'opencode/minimax-m3']
+---
+
+# ollama-key-rotator
+
+opencode plugin that rotates up to 4 Ollama Cloud API keys with a human-like
+cadence and an adaptive backoff. Built as a starter for a small multi-key
+development project.
+
+## Why
+
+Ollama Cloud rate-limits per key. A single key can be exhausted during a heavy
+agent session. Rotating between several of your own keys is a reasonable way to
+sustain throughput, but you want the traffic pattern to look like a person, not
+a bot — sudden high-frequency key swaps on a single IP can look like quota
+farming and put your keys at risk.
+
+This plugin does three things to stay under that radar:
+
+1. **Sticky keys** — it does not switch mid-stream; it only re-picks on the next
+   request.
+2. **Switch floor** — at least 20 s between key switches, even on a fresh key.
+3. **Adaptive backoff** — a key that fails gets exponentially longer cooldown
+   (60 s → 120 s → ... → 8 min cap).
+
+## Requirements
+
+- opencode with plugin loader (Bun runtime).
+- 2 to 4 Ollama Cloud API keys.
+
+## Setup
+
+Export the keys in your shell (or `.env` that opencode sources):
+
+```bash
+export OLLAMA_API_KEY_A="..."
+export OLLAMA_API_KEY_B="..."
+export OLLAMA_API_KEY_C="..."   # optional
+export OLLAMA_API_KEY_D="..."   # optional
+```
+
+The plugin source lives in this repo at `src/ollama-key-rotator.ts`. opencode
+loads it from `~/.config/opencode/plugins/`, so symlink it there:
+
+```bash
+ln -s "$(pwd)/src/ollama-key-rotator.ts" ~/.config/opencode/plugins/ollama-key-rotator.ts
+```
+
+Restart opencode. The plugin is loaded automatically; no extra config.
+
+If fewer than 2 keys are present, the plugin logs a warning to
+`/tmp/ollama-key-rotator.log` and returns an empty hook set, so the rest of
+opencode runs normally. Override the log path with `OLLAMA_KEY_ROTATOR_LOG`.
+
+## What it does
+
+### Hooks
+
+| Hook              | Purpose                                                                |
+|-------------------|------------------------------------------------------------------------|
+| `event`           | Listens for `session.error` events; marks current key bad on 401/429.  |
+| `chat.headers`    | Injects `Authorization: Bearer <key>` for `ollama-cloud` provider.    |
+
+### Provider filter
+
+Only `providerID === "ollama-cloud"` is touched. Other providers pass through
+unmodified. The model field is read but not rewritten.
+
+### Key selection (`pick()`)
+
+Order of preference:
+
+1. **Stickiness** — if the current key is healthy and we switched less than
+   `MIN_SWITCH_MS` (20 s) ago, keep it.
+2. **Healthy** — any key that is not the previous one, either `ok` or past its
+   cooldown. Among them, the one with the lowest `consecutive` count wins
+   (load-spread).
+3. **Any alive** — drop the "not previous" filter if no healthy one exists.
+4. **Earliest revival** — all keys are cooling; pick the one expiring first.
+
+### Failure handling (`markBad()`)
+
+Triggered by `session.error` event when the error is:
+
+- `ProviderAuthError` (any status, usually 401), or
+- `APIError` with `statusCode === 401 | 429`.
+
+Behavior:
+
+- Increment `failCount[key]`.
+- Set `keyState[key].ok = false` and `nextAt = now + COOLDOWN_MS * mult`,
+  where `mult = min(failCount, 8)`.
+- The `consecutive` counter resets.
+
+So a key that fails 3 times in a row gets `60s → 120s → 240s` between attempts;
+the 8th failure caps at 8 minutes. After a key naturally comes back, the
+`failCount` for that key is reset on the next successful use.
+
+### Force rotation
+
+After 5 consecutive picks on the same key, the plugin logs a "force rotate"
+note and resets the counter. The actual switch is still gated by
+`MIN_SWITCH_MS`, so the rotation only happens on the next request after the
+floor elapses.
+
+### Logging
+
+- Path: `/tmp/ollama-key-rotator.log`
+- Each line: `[ISO timestamp] <message>`
+- Sensitive values are masked: `…XXXX(N)` where `XXXX` is the last 4 chars and
+  `N` is the key length. The full key is never written to disk.
+
+## Tunables
+
+All in the top of `src/ollama-key-rotator.ts` (`RotatorOpts`):
+
+| Option              | Default  | Meaning                                          |
+|---------------------|----------|--------------------------------------------------|
+| `cooldownMs`        | `60_000` | Base cooldown after one failure.                 |
+| `minSwitchMs`       | `20_000` | Floor between two key switches.                  |
+| `maxCooldownMult`   | `8`      | Cap on the backoff multiplier (8 × 60 s = 8 min).|
+| `consecForceRotate` | `5`      | Consecutive picks before the "rotate soon" log.  |
+
+## Operational notes
+
+- The plugin is in-memory only. Restarting opencode resets all key state.
+- All keys share the same source IP. If you have a way to use them from
+  different egress points (e.g. SSH tunnels, VPN profiles), that lowers
+  correlation further; the plugin does not try to do that for you.
+- No outbound calls. The plugin only reads `OLLAMA_API_KEY_*` env vars and
+  appends to the local log file.
+
+## Future hooks to consider
+
+These are not implemented yet. Add only when the use case actually appears:
+
+- **Per-key rate budget** — sliding window of req/min per key, not just
+  cooldown. Catches silent rate limits that return 200.
+- **ProviderID filter on markBad** — currently `currentKey` is marked regardless
+  of which provider raised the error. Filter on `err.data.providerID` once
+  multiple cloud providers are mixed in.
+- **Persistence** — write `keyState` and `failCount` to disk so a restart
+  does not reset backoff.
+- **Per-account lockout** — if all keys are cooling, return a clear error to
+  the user instead of letting opencode retry into 429 storms.
+
+## Layout
+
+```
+ollama-key-rotator/
+├── src/
+│   └── ollama-key-rotator.ts   # the plugin (Rotator class + opencode hooks)
+├── tests/
+│   └── pick.test.ts            # bun test: pick() / markBad() / use()
+├── package.json
+├── tsconfig.json
+└── README-ollama-key-rotator.md
+```
+
+`~/.config/opencode/plugins/ollama-key-rotator.ts` is a symlink to
+`src/ollama-key-rotator.ts`.
+
+## License
+
+Personal use.
