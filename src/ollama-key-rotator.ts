@@ -1,6 +1,14 @@
 import type { Plugin } from "@opencode-ai/plugin"
 
-export type KeyState = { ok: boolean; nextAt: number; consecutive: number }
+export type KeyState = { 
+  ok: boolean; 
+  nextAt: number; 
+  consecutive: number;
+  markedBadAt?: number;
+  failReason?: string;
+}
+
+export type FailReason = "auth" | "quota" | "weekly" | "rate"
 
 export type RotatorOpts = {
   keys: string[]
@@ -8,6 +16,7 @@ export type RotatorOpts = {
   minSwitchMs?: number
   maxCooldownMult?: number
   consecForceRotate?: number
+  weeklyCooldownMs?: number
   now?: () => number
 }
 
@@ -17,10 +26,12 @@ export class Rotator {
   readonly minSwitchMs: number
   readonly maxCooldownMult: number
   readonly consecForceRotate: number
+  readonly weeklyCooldownMs: number
   private readonly now: () => number
 
   state: Record<string, KeyState> = {}
   failCount: Record<string, number> = {}
+  weeklyFailCount: Record<string, number> = {}
   previousKey = ""
   currentKey = ""
   lastSwitchAt = 0
@@ -31,10 +42,12 @@ export class Rotator {
     this.minSwitchMs = opts.minSwitchMs ?? 20_000
     this.maxCooldownMult = opts.maxCooldownMult ?? 8
     this.consecForceRotate = opts.consecForceRotate ?? 5
+    this.weeklyCooldownMs = opts.weeklyCooldownMs ?? 7 * 24 * 60 * 60 * 1000  // 7 days
     this.now = opts.now ?? Date.now
     for (const k of this.keys) {
       this.state[k] = { ok: true, nextAt: 0, consecutive: 0 }
       this.failCount[k] = 0
+      this.weeklyFailCount[k] = 0
     }
   }
 
@@ -55,21 +68,45 @@ export class Rotator {
     return this.keys.reduce((a, b) => (this.state[a].nextAt < this.state[b].nextAt ? a : b))
   }
 
-  markBad(k: string): number {
+  markBad(k: string, reason: FailReason = "rate"): number {
     if (!k) return 0
+    const now = this.now()
+    
+    // weekly limit = permanent until weekly reset
+    if (reason === "weekly") {
+      this.weeklyFailCount[k] = (this.weeklyFailCount[k] ?? 0) + 1
+      this.state[k] = { 
+        ok: false, 
+        nextAt: now + this.weeklyCooldownMs, 
+        consecutive: 0,
+        markedBadAt: now,
+        failReason: "weekly"
+      }
+      return this.weeklyCooldownMs
+    }
+
     this.failCount[k] = (this.failCount[k] ?? 0) + 1
     const mult = Math.min(this.failCount[k], this.maxCooldownMult)
     const ms = this.cooldownMs * mult
-    this.state[k] = { ok: false, nextAt: this.now() + ms, consecutive: 0 }
+    this.state[k] = { 
+      ok: false, 
+      nextAt: now + ms, 
+      consecutive: 0,
+      markedBadAt: now,
+      failReason: reason
+    }
     return ms
   }
 
   revive(k: string): boolean {
     const st = this.state[k]
     if (!st) return false
+    // weekly 失败不自动复活（需要外部重置）
+    if (st.failReason === "weekly") return false
     if (this.now() >= st.nextAt && !st.ok) {
       st.ok = true
       st.consecutive = 0
+      st.failReason = undefined
       this.failCount[k] = 0
       return true
     }
@@ -92,7 +129,13 @@ export class Rotator {
   }
 }
 
-const MASK = (k: string) => `…${k.slice(-4)}(${k.length})`
+const MASK = (k: string, nextAt?: number) => {
+  const base = `…${k.slice(-4)}(${k.length})`
+  if (!nextAt) return base
+  const mins = Math.round((nextAt - Date.now()) / 60_000)
+  if (mins <= 0) return base
+  return `${base}@${mins}m`
+}
 const LOG = process.env.OLLAMA_KEY_ROTATOR_LOG ?? "/tmp/ollama-key-rotator.log"
 function dbg(...args: unknown[]) {
   const line = `[${new Date().toISOString()}] ${args.join(" ")}\n`
@@ -130,21 +173,29 @@ export default (async () => {
       }
       const status = err.data?.statusCode
       const msg = err.data?.message ?? ""
-      let bad = err.name === "ProviderAuthError" || status === 401 || status === 429
-      // ponytail: catch quota/rate-limit wording when type is UnknownError or anything else
-      if (!bad && (msg.includes("quota") || msg.includes("Too Many") || msg.includes("rate limit") || msg.includes("usage limit"))) {
-        bad = true
-        dbg("markBad via message match name=", err.name, "msg=", msg.slice(0, 80))
+      
+      // classify fail reason
+      let reason: FailReason = "rate"
+      if (err.name === "ProviderAuthError" || status === 401) {
+        reason = "auth"
+      } else if (msg.toLowerCase().includes("weekly")) {
+        reason = "weekly"
+      } else if (msg.includes("quota") || msg.includes("Too Many") || msg.includes("usage limit")) {
+        reason = "quota"
       }
+      
+      const bad = err.name === "ProviderAuthError" || status === 401 || status === 429 || reason !== "rate"
       if (!bad) {
         dbg("event.session.error unmatched name=", err.name, "status=", status ?? "(n/a)")
         return
       }
-      const cooldown = r.markBad(r.currentKey)
+      
+      const cooldown = r.markBad(r.currentKey, reason)
+      const st = r.state[r.currentKey]
       dbg(
-        "markBad via event name=", err.name, "status=", status ?? "(n/a)",
-        "key_index=", r.keys.indexOf(r.currentKey), "key=", r.currentKey ? MASK(r.currentKey) : "(none)",
-        "cooldown_ms=", cooldown,
+        "markBad reason=", reason, "name=", err.name, "status=", status ?? "(n/a)",
+        "key_index=", r.keys.indexOf(r.currentKey), "key=", r.currentKey ? MASK(r.currentKey, st?.nextAt) : "(none)",
+        "cooldown_ms=", cooldown, "nextAt=", st?.nextAt ? new Date(st.nextAt).toISOString() : "(n/a)",
       )
     },
     "chat.headers": (input: any, output: { headers: Record<string, string> }) => {
@@ -154,12 +205,13 @@ export default (async () => {
         return
       }
       const { key, switched, revived, consecutive } = r.use()
-      if (switched) dbg("switch key_index=", r.keys.indexOf(key), "key=", MASK(key))
+      const st = r.state[key]
+      if (switched) dbg("switch key_index=", r.keys.indexOf(key), "key=", MASK(key, st?.nextAt))
       if (revived) dbg("key revived: index=", r.keys.indexOf(key), "key=", MASK(key))
       output.headers = { ...output.headers, Authorization: `Bearer ${key}` }
       dbg(
         "inject model=", input.model?.id ?? "(none)",
-        "key_index=", r.keys.indexOf(key), "key=", MASK(key),
+        "key_index=", r.keys.indexOf(key), "key=", MASK(key, st?.nextAt),
         "consecutive=", consecutive,
       )
     },
