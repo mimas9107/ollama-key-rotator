@@ -183,29 +183,49 @@ export default (async () => {
       }
       const status = err.data?.statusCode
       const msg = err.data?.message ?? ""
-      
-      // classify fail reason
+      dbg("session.error raw name=", err.name, "status=", status ?? "(n/a)", "msg=", msg.slice(0, 100))
+
       let reason: FailReason = "rate"
       if (err.name === "ProviderAuthError" || status === 401) {
         reason = "auth"
-      } else if (msg.toLowerCase().includes("weekly")) {
+      } else if (/weekly/i.test(msg)) {
         reason = "weekly"
-      } else if (msg.includes("quota") || msg.includes("Too Many") || msg.includes("usage limit")) {
+      } else if (/quota|Too Many|usage limit/i.test(msg)) {
         reason = "quota"
+      } else if (status === 429) {
+        reason = "rate"
       }
-      
-      const bad = err.name === "ProviderAuthError" || status === 401 || status === 429 || reason !== "rate"
-      if (!bad) {
-        dbg("event.session.error unmatched name=", err.name, "status=", status ?? "(n/a)")
+
+      if (reason === "rate" && status !== 429 && err.name !== "ProviderAuthError") {
+        dbg("event.session.error not a key failure, skipping")
         return
       }
-      
+
       const cooldown = r.markBad(r.currentKey, reason)
       const st = r.state[r.currentKey]
       dbg(
         "markBad reason=", reason, "name=", err.name, "status=", status ?? "(n/a)",
         "key_index=", r.keys.indexOf(r.currentKey), "key=", r.currentKey ? MASK(r.currentKey, st?.nextAt) : "(none)",
         "cooldown_ms=", cooldown, "nextAt=", st?.nextAt ? new Date(st.nextAt).toISOString() : "(n/a)",
+      )
+    },
+    "chat.message": async (input: any, output: { message?: any; parts?: { type?: string; text?: string }[] }) => {
+      // ponytail: fallback — scan every response for quota/key-failure text
+      const providerId = input.model?.providerID
+      if (providerId !== "ollama-cloud") return
+      const text = (output.parts ?? []).map(p => p.text ?? "").join(" ")
+      const errMsg = text.match(/(Too Many Requests|usage limit|quota|weekly limit|rate limit)/i)
+      if (!errMsg) return
+      const match = errMsg[1]
+      let reason: FailReason = "rate"
+      if (/weekly/i.test(match)) reason = "weekly"
+      else if (/quota|usage limit/i.test(match)) reason = "quota"
+      r.markBad(r.currentKey, reason)
+      const st = r.state[r.currentKey]
+      dbg(
+        "markBad via chat.message reason=", reason,
+        "key_index=", r.keys.indexOf(r.currentKey), "key=", r.currentKey ? MASK(r.currentKey, st?.nextAt) : "(none)",
+        "matched=", match,
       )
     },
     "chat.headers": (input: any, output: { headers: Record<string, string> }) => {
