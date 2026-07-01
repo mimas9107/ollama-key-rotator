@@ -76,6 +76,48 @@ describe("markBad()", () => {
     expect(r.markBad("")).toBe(0)
     expect(r.failCount[""]).toBeUndefined()
   })
+
+  test("quota failure uses 1h base, separate counter", () => {
+    const r = make(t0)
+    expect(r.markBad(KEYS[0], "quota")).toBe(3_600_000)
+    expect(r.markBad(KEYS[0], "quota")).toBe(7_200_000)
+    expect(r.quotaFailCount[KEYS[0]]).toBe(2)
+    expect(r.failCount[KEYS[0]]).toBe(0)
+  })
+
+  test("auth failure uses 5min base", () => {
+    const r = make(t0)
+    expect(r.markBad(KEYS[0], "auth")).toBe(300_000)
+    expect(r.markBad(KEYS[0], "auth")).toBe(600_000)
+  })
+
+  test("weekly failure uses 7d base, never revived", () => {
+    const r = make(t0)
+    r.markBad(KEYS[0], "weekly")
+    expect(r.state[KEYS[0]].nextAt - t0).toBe(7 * 24 * 60 * 60 * 1000)
+    expect(r.revive(KEYS[0])).toBe(false)
+  })
+
+  test("quota key revives after cooldown expires", () => {
+    const r = make(t0)
+    r.markBad(KEYS[0], "quota")
+    expect(r.revive(KEYS[0])).toBe(false)
+    r.state[KEYS[0]].nextAt = t0 - 1
+    expect(r.revive(KEYS[0])).toBe(true)
+    expect(r.quotaFailCount[KEYS[0]]).toBe(0)
+  })
+
+test("counters are independent per reason", () => {
+  const r = make(t0)
+  r.markBad(KEYS[0], "rate")
+  r.markBad(KEYS[0], "rate")
+  r.markBad(KEYS[0], "quota")
+  r.markBad(KEYS[0], "auth")
+  r.markBad(KEYS[0], "weekly")
+  expect(r.failCount[KEYS[0]]).toBe(3)  // rate + auth share this counter
+  expect(r.quotaFailCount[KEYS[0]]).toBe(1)
+  expect(r.weeklyFailCount[KEYS[0]]).toBe(1)
+})
 })
 
 describe("use()", () => {

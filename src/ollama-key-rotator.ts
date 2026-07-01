@@ -12,25 +12,30 @@ export type FailReason = "auth" | "quota" | "weekly" | "rate"
 
 export type RotatorOpts = {
   keys: string[]
-  cooldownMs?: number
+  rateCooldownMs?: number
+  quotaCooldownMs?: number
+  weeklyCooldownMs?: number
+  authCooldownMs?: number
   minSwitchMs?: number
   maxCooldownMult?: number
   consecForceRotate?: number
-  weeklyCooldownMs?: number
   now?: () => number
 }
 
 export class Rotator {
   readonly keys: string[]
-  readonly cooldownMs: number
+  readonly rateCooldownMs: number
+  readonly quotaCooldownMs: number
+  readonly weeklyCooldownMs: number
+  readonly authCooldownMs: number
   readonly minSwitchMs: number
   readonly maxCooldownMult: number
   readonly consecForceRotate: number
-  readonly weeklyCooldownMs: number
   private readonly now: () => number
 
   state: Record<string, KeyState> = {}
   failCount: Record<string, number> = {}
+  quotaFailCount: Record<string, number> = {}
   weeklyFailCount: Record<string, number> = {}
   previousKey = ""
   currentKey = ""
@@ -38,15 +43,18 @@ export class Rotator {
 
   constructor(opts: RotatorOpts) {
     this.keys = opts.keys
-    this.cooldownMs = opts.cooldownMs ?? 60_000
+    this.rateCooldownMs = opts.rateCooldownMs ?? 60_000
+    this.quotaCooldownMs = opts.quotaCooldownMs ?? 3_600_000  // 1 hour
+    this.weeklyCooldownMs = opts.weeklyCooldownMs ?? 7 * 24 * 60 * 60 * 1000  // 7 days
+    this.authCooldownMs = opts.authCooldownMs ?? 300_000  // 5 min
     this.minSwitchMs = opts.minSwitchMs ?? 20_000
     this.maxCooldownMult = opts.maxCooldownMult ?? 8
     this.consecForceRotate = opts.consecForceRotate ?? 5
-    this.weeklyCooldownMs = opts.weeklyCooldownMs ?? 7 * 24 * 60 * 60 * 1000  // 7 days
     this.now = opts.now ?? Date.now
     for (const k of this.keys) {
       this.state[k] = { ok: true, nextAt: 0, consecutive: 0 }
       this.failCount[k] = 0
+      this.quotaFailCount[k] = 0
       this.weeklyFailCount[k] = 0
     }
   }
@@ -72,29 +80,30 @@ export class Rotator {
     if (!k) return 0
     const now = this.now()
     
-    // weekly limit = permanent until weekly reset
+    // weekly: 7 day cooldown, separate counter, never auto-revive
     if (reason === "weekly") {
       this.weeklyFailCount[k] = (this.weeklyFailCount[k] ?? 0) + 1
-      this.state[k] = { 
-        ok: false, 
-        nextAt: now + this.weeklyCooldownMs, 
-        consecutive: 0,
-        markedBadAt: now,
-        failReason: "weekly"
-      }
-      return this.weeklyCooldownMs
+      const mult = Math.min(this.weeklyFailCount[k], this.maxCooldownMult)
+      const ms = this.weeklyCooldownMs * mult
+      this.state[k] = { ok: false, nextAt: now + ms, consecutive: 0, markedBadAt: now, failReason: "weekly" }
+      return ms
     }
 
-    this.failCount[k] = (this.failCount[k] ?? 0) + 1
-    const mult = Math.min(this.failCount[k], this.maxCooldownMult)
-    const ms = this.cooldownMs * mult
-    this.state[k] = { 
-      ok: false, 
-      nextAt: now + ms, 
-      consecutive: 0,
-      markedBadAt: now,
-      failReason: reason
+    // quota: 1h base, separate counter (long-reset failures)
+    if (reason === "quota") {
+      this.quotaFailCount[k] = (this.quotaFailCount[k] ?? 0) + 1
+      const mult = Math.min(this.quotaFailCount[k], this.maxCooldownMult)
+      const ms = this.quotaCooldownMs * mult
+      this.state[k] = { ok: false, nextAt: now + ms, consecutive: 0, markedBadAt: now, failReason: "quota" }
+      return ms
     }
+
+    // auth or rate: share failCount, different base
+    this.failCount[k] = (this.failCount[k] ?? 0) + 1
+    const base = reason === "auth" ? this.authCooldownMs : this.rateCooldownMs
+    const mult = Math.min(this.failCount[k], this.maxCooldownMult)
+    const ms = base * mult
+    this.state[k] = { ok: false, nextAt: now + ms, consecutive: 0, markedBadAt: now, failReason: reason }
     return ms
   }
 
@@ -108,6 +117,7 @@ export class Rotator {
       st.consecutive = 0
       st.failReason = undefined
       this.failCount[k] = 0
+      this.quotaFailCount[k] = 0
       return true
     }
     return false
