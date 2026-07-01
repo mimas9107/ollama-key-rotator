@@ -255,7 +255,6 @@ try { logFd = requireFS().openSync(LOG, "a") } catch {}
 
 function wlog(msg: string) {
   const line = `[${new Date().toISOString()}] ${msg}\n`
-  try { process.stderr.write(`[ollama-key-rotator] ${msg}\n`) } catch {}
   if (logFd >= 0) { try { requireFS().writeSync(logFd, line) } catch {} }
 }
 

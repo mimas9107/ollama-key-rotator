@@ -10,7 +10,6 @@ let initialized = false
 
 function wlog(msg) {
   const line = `[${new Date().toISOString()}] ${msg}\n`
-  try { process.stderr.write("[ollama-key-rotator] " + msg + "\n") } catch {}
   if (LOG_FD >= 0) { try { fs.writeSync(LOG_FD, line) } catch {} }
 }
 
