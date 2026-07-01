@@ -124,11 +124,22 @@ export default (async () => {
       const err = event.properties?.error as
         | { name: string; data?: { providerID?: string; statusCode?: number; isRetryable?: boolean; message?: string } }
         | undefined
-      if (!err) return
-      if (err.name !== "ProviderAuthError" && err.name !== "APIError") return
+      if (!err) {
+        dbg("event.session.error without error object")
+        return
+      }
       const status = err.data?.statusCode
-      const bad = err.name === "ProviderAuthError" || status === 401 || status === 429
-      if (!bad) return
+      const msg = err.data?.message ?? ""
+      let bad = err.name === "ProviderAuthError" || status === 401 || status === 429
+      // ponytail: catch quota/rate-limit wording when type is UnknownError or anything else
+      if (!bad && (msg.includes("quota") || msg.includes("Too Many") || msg.includes("rate limit") || msg.includes("usage limit"))) {
+        bad = true
+        dbg("markBad via message match name=", err.name, "msg=", msg.slice(0, 80))
+      }
+      if (!bad) {
+        dbg("event.session.error unmatched name=", err.name, "status=", status ?? "(n/a)")
+        return
+      }
       const cooldown = r.markBad(r.currentKey)
       dbg(
         "markBad via event name=", err.name, "status=", status ?? "(n/a)",
