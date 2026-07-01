@@ -9,6 +9,7 @@ const LOG_FD = (() => { try { return fs.openSync(LOG, "a") } catch { return -1 }
 let initialized = false
 
 function wlog(msg) {
+  if (!LOG_ENABLED) return
   const line = `[${new Date().toISOString()}] ${msg}\n`
   if (LOG_FD >= 0) { try { fs.writeSync(LOG_FD, line) } catch {} }
 }
@@ -21,9 +22,21 @@ function loadPersistedState(persistPath) {
   try {
     const raw = fs.readFileSync(persistPath, "utf-8")
     const parsed = JSON.parse(raw)
-    if (parsed && parsed.version === 1 && parsed.keys) return parsed.keys
+    if (parsed && parsed.version === 1) {
+      if (parsed.logEnabled !== undefined) {
+        LOG_ENABLED = parsed.logEnabled
+        wlogForce("logEnabled from state: " + LOG_ENABLED)
+      }
+      if (parsed.keys) return parsed.keys
+    }
     return {}
   } catch { return {} }
+}
+
+let LOG_ENABLED = true
+function wlogForce(msg) {
+  const line = `[${new Date().toISOString()}] ${msg}\n`
+  if (LOG_FD >= 0) { try { fs.writeSync(LOG_FD, line) } catch {} }
 }
 
 function defaultPersistPath() {
@@ -205,7 +218,12 @@ class Rotator {
           failCount: this.failCount[k] ?? 0,
         }
       }
-      const data = JSON.stringify({ version: 1, savedAt: this.now(), keys })
+      const data = JSON.stringify({
+        version: 1,
+        savedAt: this.now(),
+        logEnabled: LOG_ENABLED,
+        keys
+      })
       const tmp = this.persistPath + ".tmp"
       try { fs.writeFileSync(tmp, data, "utf-8") } catch {}
       try { fs.renameSync(tmp, this.persistPath) } catch {}

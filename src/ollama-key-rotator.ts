@@ -224,7 +224,7 @@ export class Rotator {
           failCount: this.failCount[k] ?? 0,
         }
       }
-      const data = JSON.stringify({ version: 1, savedAt: this.now(), keys })
+      const data = JSON.stringify({ version: 1, savedAt: this.now(), logEnabled: LOG_ENABLED, keys })
       const tmp = this.persistPath + ".tmp"
       try { requireFS().writeFileSync(tmp, data, "utf-8") } catch {}
       try { requireFS().renameSync(tmp, this.persistPath) } catch {}
@@ -236,7 +236,12 @@ function loadPersistedState(path: string): Record<string, PersistedKeyState> {
   try {
     const raw = requireFS().readFileSync(path, "utf-8")
     const parsed = JSON.parse(raw)
-    if (parsed?.version === 1 && parsed?.keys) return parsed.keys as Record<string, PersistedKeyState>
+    if (parsed?.version === 1) {
+      if (parsed.logEnabled !== undefined) {
+        LOG_ENABLED = parsed.logEnabled
+      }
+      if (parsed.keys) return parsed.keys as Record<string, PersistedKeyState>
+    }
     return {}
   } catch {
     return {}
@@ -253,7 +258,10 @@ const LOG = "/tmp/ollama-key-rotator.log"
 let logFd = -1
 try { logFd = requireFS().openSync(LOG, "a") } catch {}
 
+let LOG_ENABLED = true
+
 function wlog(msg: string) {
+  if (!LOG_ENABLED) return
   const line = `[${new Date().toISOString()}] ${msg}\n`
   if (logFd >= 0) { try { requireFS().writeSync(logFd, line) } catch {} }
 }
