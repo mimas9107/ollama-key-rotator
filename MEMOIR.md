@@ -234,3 +234,28 @@ v0.1 設 `failReason === "weekly"` 永遠回傳 false 是錯的。
 - State file clean up：retired key 永久累積，需 GC 機制
 - 通知機制：當所有 key 都 cooling/retired 時，通知使用者
 - 手動 revive CLI：在 opencode 內用 `/command` 觸發 unretire
+
+---
+
+## 附錄：Sticky 時間問答
+
+**Q: Sticky 的時間長一點會不會有什麼不良？**
+
+A: Sticky 太長的缺點：
+
+| 情境 | 影響 |
+|------|------|
+| Key 壞了（401/429） | 要等 sticky 窗口過才會換key，浪費 requests |
+| Key 配額用盡 | 一直打同一把爛 key，fail 後才換 |
+
+**目前 20s 是平衡點：**
+- 夠長：看起來像人類使用（不會每個 request 一直切）
+- 夠短：爛 key 大約 20-40s 就會被換掉
+
+如果調長（例如 60s）：
+- 爛 key 会连续失败 60s 才切换 → 用户等更久
+
+如果調短（例如 5s）：
+- 切换太频繁，可能触发 Ollama 的 bot 检测
+
+20s 是合理的默认值。
