@@ -46,6 +46,16 @@ describe("pick()", () => {
     r.previousKey = KEYS[0]
     expect(r.pick()).toBe(KEYS[2])
   })
+
+  test("skips retired keys even when healthy", () => {
+    const r = make()
+    r.state[KEYS[0]] = { ok: true, nextAt: 0, consecutive: 0, retired: true }
+    r.currentKey = KEYS[0]
+    r.lastSwitchAt = 0
+    const picked = r.pick()
+    expect(picked).not.toBe(KEYS[0])
+    expect(KEYS).toContain(picked)
+  })
 })
 
 describe("markBad()", () => {
@@ -77,12 +87,11 @@ describe("markBad()", () => {
     expect(r.failCount[""]).toBeUndefined()
   })
 
-  test("quota failure uses 1h base, separate counter", () => {
+  test("quota failure uses fixed 5h, no multiplier", () => {
     const r = make(t0)
-    expect(r.markBad(KEYS[0], "quota")).toBe(3_600_000)
-    expect(r.markBad(KEYS[0], "quota")).toBe(7_200_000)
-    expect(r.quotaFailCount[KEYS[0]]).toBe(2)
-    expect(r.failCount[KEYS[0]]).toBe(0)
+    expect(r.markBad(KEYS[0], "quota")).toBe(18_000_000)
+    expect(r.markBad(KEYS[0], "quota")).toBe(18_000_000)
+    expect(r.failCount[KEYS[0]]).toBe(2)
   })
 
   test("auth failure uses 5min base", () => {
@@ -91,33 +100,42 @@ describe("markBad()", () => {
     expect(r.markBad(KEYS[0], "auth")).toBe(600_000)
   })
 
-  test("weekly failure uses 7d base, never revived", () => {
+  test("weekly failure uses fixed 7d, revives after expiry", () => {
     const r = make(t0)
     r.markBad(KEYS[0], "weekly")
     expect(r.state[KEYS[0]].nextAt - t0).toBe(7 * 24 * 60 * 60 * 1000)
     expect(r.revive(KEYS[0])).toBe(false)
-  })
-
-  test("quota key revives after cooldown expires", () => {
-    const r = make(t0)
-    r.markBad(KEYS[0], "quota")
-    expect(r.revive(KEYS[0])).toBe(false)
     r.state[KEYS[0]].nextAt = t0 - 1
     expect(r.revive(KEYS[0])).toBe(true)
-    expect(r.quotaFailCount[KEYS[0]]).toBe(0)
+    expect(r.failCount[KEYS[0]]).toBe(0)
+  })
+})
+
+describe("retire()", () => {
+  test("3 consecutive auth failures trigger retire", () => {
+    const r = make(t0)
+    r.markBad(KEYS[0], "auth")
+    expect(r.state[KEYS[0]].retired).toBeUndefined()
+    r.markBad(KEYS[0], "auth")
+    expect(r.state[KEYS[0]].retired).toBeUndefined()
+    r.markBad(KEYS[0], "auth")
+    expect(r.state[KEYS[0]].retired).toBe(true)
   })
 
-test("counters are independent per reason", () => {
-  const r = make(t0)
-  r.markBad(KEYS[0], "rate")
-  r.markBad(KEYS[0], "rate")
-  r.markBad(KEYS[0], "quota")
-  r.markBad(KEYS[0], "auth")
-  r.markBad(KEYS[0], "weekly")
-  expect(r.failCount[KEYS[0]]).toBe(3)  // rate + auth share this counter
-  expect(r.quotaFailCount[KEYS[0]]).toBe(1)
-  expect(r.weeklyFailCount[KEYS[0]]).toBe(1)
-})
+  test("retired key does not revive", () => {
+    const r = make(t0)
+    r.markBad(KEYS[0], "auth")
+    r.markBad(KEYS[0], "auth")
+    r.markBad(KEYS[0], "auth")
+    expect(r.state[KEYS[0]].retired).toBe(true)
+    expect(r.revive(KEYS[0])).toBe(false)
+  })
+
+  test("rate failures do not retire regardless of count", () => {
+    const r = make(t0)
+    for (let i = 0; i < 10; i++) r.markBad(KEYS[0], "rate")
+    expect(r.state[KEYS[0]].retired).toBeUndefined()
+  })
 })
 
 describe("use()", () => {
@@ -151,5 +169,27 @@ describe("use()", () => {
     now += 25_000
     r.use()
     expect(r.failCount[KEYS[0]]).toBe(0)
+  })
+
+  test("retired key never picked by use()", () => {
+    let now = t0
+    const r = new Rotator({ keys: KEYS, now: () => now })
+    r.retire(KEYS[0])
+    r.retire(KEYS[1])
+    expect(r.state[KEYS[0]].retired).toBe(true)
+    expect(r.state[KEYS[1]].retired).toBe(true)
+    const u = r.use()
+    expect(u.key).toBe(KEYS[2])
+  })
+
+  test("unretired key becomes available again", () => {
+    const r = make(t0)
+    r.retire(KEYS[0])
+    r.retire(KEYS[1])
+    r.unretire(KEYS[0])
+    expect(r.state[KEYS[0]].retired).toBe(false)
+    expect(r.state[KEYS[0]].ok).toBe(true)
+    const u = r.use()
+    expect(u.key).toBe(KEYS[0])
   })
 })

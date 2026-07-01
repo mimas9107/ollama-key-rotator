@@ -2,9 +2,9 @@
 name: "ollama-key-rotator"
 description: "開發脈絡與決策記錄"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/07/01 07:50:00"
-project_version: "0.1.0"
-document_version: "1.1.0"
+modified_date: "2026/07/01 08:30:00"
+project_version: "0.2.0"
+document_version: "1.0.0"
 agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free"]
 ---
 
@@ -164,10 +164,73 @@ req2.headers.set('Authorization', 'Bearer ' + key)
 [07:47:42] retry response: 200 ✓
 ```
 
-## 待辦（未寫進 v0.1 SPEC）
+## v0.2 — Hard Retirement + 持久化 + Cooldown 修正
 
-- markBad 沒過濾 `err.data.providerID`，萬一未來同時掛多個 provider
-  會誤標 → 留 v0.3
-- 沒持久化，重啟 opencode 所有 key state 歸零 → 留 v0.4
-- 沒 rate budget，只有 backoff → 留 v0.2
-- Double-init guard：plugin 執行兩次 init → 需加 `let initialized = false`
+### 背景
+
+v0.1 的 cooldown 設計基於猜測，沒有參考 Ollama Free Tier 的實際規則。
+使用者補充了官方規則後發現多處錯誤：
+
+1. quota 是 session window（3~5h），不是線性 backoff
+2. weekly 每 7 天重置，應該自動復活
+3. auth 累犯沒有退場機制 → key 一直被打
+
+### 決策：quota → fixed 5h，移除 multiplier
+
+Ollama 官方說「lockout lasts until next session window resets (3-5h)」。
+線性累加（1h, 2h, 3h...）完全不符合實際行為。
+
+改用 fixed 5h = `18_000_000ms`，不累乘。移除 `quotaFailCount` 計數器。
+
+### 決策：weekly → fixed 7d，可 auto-revive
+
+官方「weekly limits reset every 7 days」→ 7 天後 key 就復活了。
+v0.1 設 `failReason === "weekly"` 永遠回傳 false 是錯的。
+
+修正：`revive()` 不再攔 weekly，只要 `now >= nextAt` 就復活。
+
+### 決策：Hard Retirement for auth
+
+`auth` 是唯一需要退場機制的 reason：
+- key 過期/被撤銷不會自己好
+- 但使用者可能換了一組新 key
+
+機制：連續 3 次 auth 失敗 → `retired = true`
+- `pick()` 濾掉 retired keys
+- `revive()` 回傳 false
+- 24h 後 auto-unretire（給使用者時間換 key）
+
+### 決策：持久化位置 `~/.config/opencode/`
+
+使用者指定。理由：
+- 跟 opencode config 同目錄，管理直覺
+- 可透過 `OLLAMA_KEY_ROTATOR_STATE` 覆寫
+- 原子寫入避免損毀
+
+### 決策：key 索引用 suffix 而非完整 key
+
+為避免完整 key 寫入磁碟，state file 用 `last 8 chars (length)` 當 key ID。
+如 `ZGLU(57)`，跟 log mask 格式一致。
+
+### 決策：double-init guard
+
+實測發現 plugin init 執行兩次。原因是 opencode 1.17.12 的 module loader
+對 `.mjs` 的 `export default async () =>` 可能觸發兩次 evaluate。
+
+解法：`let initialized = false`，第二次直接 `return {}`。
+
+### 實測
+
+20 個 bun test 全部通過，涵蓋：
+- quota fixed 5h（非 1h × mult）
+- weekly revive after 7d（非永不復活）
+- 3 auth → retire
+- retired key skipped by pick()
+- unretire() 恢復可用
+- rate failures 不會誤 retire
+
+## v0.2 待辦
+
+- State file clean up：retired key 永久累積，需 GC 機制
+- 通知機制：當所有 key 都 cooling/retired 時，通知使用者
+- 手動 revive CLI：在 opencode 內用 `/command` 觸發 unretire

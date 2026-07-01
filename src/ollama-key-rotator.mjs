@@ -1,10 +1,12 @@
-// ollama-key-rotator — OpenCode plugin.
-// Intercepts fetch to ollama.com and rotates API keys on 429/401/402.
-
 import { createRequire } from "module"
 const require = createRequire(import.meta.url)
 const fs = require("fs")
-const LOG_FD = (() => { try { return fs.openSync("/tmp/ollama-key-rotator.log", "a") } catch { return -1 } })()
+const path = require("path")
+
+const LOG = "/tmp/ollama-key-rotator.log"
+const LOG_FD = (() => { try { return fs.openSync(LOG, "a") } catch { return -1 } })()
+
+let initialized = false
 
 function wlog(msg) {
   const line = `[${new Date().toISOString()}] ${msg}\n`
@@ -12,21 +14,40 @@ function wlog(msg) {
   if (LOG_FD >= 0) { try { fs.writeSync(LOG_FD, line) } catch {} }
 }
 
+function keyId(k) {
+  return k.slice(-8) + "(" + k.length + ")"
+}
+
+function loadPersistedState(persistPath) {
+  try {
+    const raw = fs.readFileSync(persistPath, "utf-8")
+    const parsed = JSON.parse(raw)
+    if (parsed && parsed.version === 1 && parsed.keys) return parsed.keys
+    return {}
+  } catch { return {} }
+}
+
+function defaultPersistPath() {
+  return process.env.OLLAMA_KEY_ROTATOR_STATE ||
+    path.join(require("os").homedir(), ".config", "opencode", "ollama-key-rotator-state.json")
+}
+
 class Rotator {
   keys = []
   rateCooldownMs = 60_000
-  quotaCooldownMs = 3_600_000
+  quotaCooldownMs = 18_000_000
   weeklyCooldownMs = 7 * 24 * 60 * 60 * 1000
   authCooldownMs = 300_000
   minSwitchMs = 20_000
   maxCooldownMult = 8
   consecForceRotate = 5
+  retireThreshold = 3
+  retireDurationMs = 24 * 60 * 60 * 1000
   now = Date.now
+  persistPath = ""
 
   state = {}
   failCount = {}
-  quotaFailCount = {}
-  weeklyFailCount = {}
   previousKey = ""
   currentKey = ""
   lastSwitchAt = 0
@@ -34,66 +55,120 @@ class Rotator {
   constructor(opts) {
     Object.assign(this, opts)
     this.now = opts.now || Date.now
+
+    const persisted = this.persistPath ? loadPersistedState(this.persistPath) : {}
     for (const k of this.keys) {
-      this.state[k] = { ok: true, nextAt: 0, consecutive: 0 }
-      this.failCount[k] = 0
-      this.quotaFailCount[k] = 0
-      this.weeklyFailCount[k] = 0
+      const id = keyId(k)
+      const saved = persisted[id]
+      if (saved) {
+        const now = this.now()
+        if (saved.retired && saved.markedBadAt && (now - saved.markedBadAt) >= this.retireDurationMs) {
+          saved.retired = false
+          saved.failCount = 0
+        }
+        this.state[k] = {
+          ok: saved.ok,
+          nextAt: saved.nextAt,
+          consecutive: saved.consecutive,
+          markedBadAt: saved.markedBadAt,
+          failReason: saved.failReason,
+          retired: saved.retired,
+        }
+        this.failCount[k] = saved.failCount
+      } else {
+        this.state[k] = { ok: true, nextAt: 0, consecutive: 0 }
+        this.failCount[k] = 0
+      }
     }
   }
 
   pick() {
     const now = this.now()
-    if (this.currentKey && this.state[this.currentKey].ok && now - this.lastSwitchAt < this.minSwitchMs) {
+    if (this.currentKey && this.state[this.currentKey].ok && !this.state[this.currentKey].retired && now - this.lastSwitchAt < this.minSwitchMs) {
       return this.currentKey
     }
     const healthy = this.keys.filter(
-      k => k !== this.previousKey && (this.state[k].ok || now >= this.state[k].nextAt),
+      k => k !== this.previousKey && !this.state[k].retired && (this.state[k].ok || now >= this.state[k].nextAt),
     )
     if (healthy.length) {
       healthy.sort((a, b) => this.state[a].consecutive - this.state[b].consecutive)
       return healthy[0]
     }
-    const any = this.keys.filter(k => this.state[k].ok || now >= this.state[k].nextAt)
+    const any = this.keys.filter(k => !this.state[k].retired && (this.state[k].ok || now >= this.state[k].nextAt))
     if (any.length) return any[0]
     return this.keys.reduce((a, b) => (this.state[a].nextAt < this.state[b].nextAt ? a : b))
   }
 
   markBad(k, reason = "rate") {
-    if (!k) return 0
+    if (!k || !this.state[k]) return 0
     const now = this.now()
+
     if (reason === "weekly") {
-      this.weeklyFailCount[k] = (this.weeklyFailCount[k] ?? 0) + 1
-      const mult = Math.min(this.weeklyFailCount[k], this.maxCooldownMult)
-      const ms = this.weeklyCooldownMs * mult
-      this.state[k] = { ok: false, nextAt: now + ms, consecutive: 0, markedBadAt: now, failReason: "weekly" }
-      return ms
+      this.state[k] = {
+        ok: false, nextAt: now + this.weeklyCooldownMs,
+        consecutive: 0, markedBadAt: now, failReason: "weekly",
+      }
+      this.failCount[k] = (this.failCount[k] ?? 0) + 1
+      this.save()
+      return this.weeklyCooldownMs
     }
+
     if (reason === "quota") {
-      this.quotaFailCount[k] = (this.quotaFailCount[k] ?? 0) + 1
-      const mult = Math.min(this.quotaFailCount[k], this.maxCooldownMult)
-      const ms = this.quotaCooldownMs * mult
-      this.state[k] = { ok: false, nextAt: now + ms, consecutive: 0, markedBadAt: now, failReason: "quota" }
-      return ms
+      this.state[k] = {
+        ok: false, nextAt: now + this.quotaCooldownMs,
+        consecutive: 0, markedBadAt: now, failReason: "quota",
+      }
+      this.failCount[k] = (this.failCount[k] ?? 0) + 1
+      this.save()
+      return this.quotaCooldownMs
     }
+
     this.failCount[k] = (this.failCount[k] ?? 0) + 1
     const base = reason === "auth" ? this.authCooldownMs : this.rateCooldownMs
     const mult = Math.min(this.failCount[k], this.maxCooldownMult)
     const ms = base * mult
-    this.state[k] = { ok: false, nextAt: now + ms, consecutive: 0, markedBadAt: now, failReason: reason }
+    this.state[k] = {
+      ok: false, nextAt: now + ms,
+      consecutive: 0, markedBadAt: now, failReason: reason,
+    }
+
+    if (reason === "auth" && this.failCount[k] >= this.retireThreshold) {
+      this.retire(k)
+    } else {
+      this.save()
+    }
     return ms
+  }
+
+  retire(k) {
+    if (!k || !this.state[k]) return
+    this.state[k].ok = false
+    this.state[k].retired = true
+    this.state[k].failReason = "auth"
+    delete this.state[k].nextAt
+    this.save()
+  }
+
+  unretire(k) {
+    if (!k || !this.state[k]) return
+    this.state[k].retired = false
+    this.state[k].ok = true
+    this.state[k].consecutive = 0
+    this.state[k].failReason = undefined
+    this.failCount[k] = 0
+    this.save()
   }
 
   revive(k) {
     const st = this.state[k]
     if (!st) return false
-    if (st.failReason === "weekly") return false
+    if (st.retired) return false
     if (this.now() >= st.nextAt && !st.ok) {
       st.ok = true
       st.consecutive = 0
       st.failReason = undefined
       this.failCount[k] = 0
-      this.quotaFailCount[k] = 0
+      this.save()
       return true
     }
     return false
@@ -113,6 +188,30 @@ class Rotator {
     }
     return { key: this.currentKey, switched, revived, consecutive: st.consecutive }
   }
+
+  save() {
+    if (!this.persistPath) return
+    try {
+      const keys = {}
+      for (const k of this.keys) {
+        const st = this.state[k]
+        if (!st) continue
+        keys[keyId(k)] = {
+          ok: st.ok,
+          nextAt: st.nextAt,
+          consecutive: st.consecutive,
+          markedBadAt: st.markedBadAt,
+          failReason: st.failReason,
+          retired: st.retired,
+          failCount: this.failCount[k] ?? 0,
+        }
+      }
+      const data = JSON.stringify({ version: 1, savedAt: this.now(), keys })
+      const tmp = this.persistPath + ".tmp"
+      try { fs.writeFileSync(tmp, data, "utf-8") } catch {}
+      try { fs.renameSync(tmp, this.persistPath) } catch {}
+    } catch {}
+  }
 }
 
 function loadKeys() {
@@ -124,15 +223,12 @@ function loadKeys() {
   ].filter(Boolean)
 }
 
-const LOG = "/tmp/ollama-key-rotator.log"
-
-function wlog(msg) {
-  const line = `[${new Date().toISOString()}] ${msg}\n`
-  try { process.stderr.write("[ollama-key-rotator] " + msg + "\n") } catch {}
-  if (LOG_FD >= 0) { try { fs.writeSync(LOG_FD, line) } catch {} }
-}
-
 export default async () => {
+  if (initialized) {
+    wlog("init skipped (already initialized)")
+    return {}
+  }
+  initialized = true
   try {
     wlog("init starting")
     const keys = loadKeys()
@@ -141,7 +237,7 @@ export default async () => {
       wlog("need >=2 keys, returning empty hooks")
       return {}
     }
-    const r = new Rotator({ keys })
+    const r = new Rotator({ keys, persistPath: defaultPersistPath() })
 
     const originalFetch = globalThis.fetch
     wlog("original fetch: " + typeof originalFetch)
@@ -152,8 +248,6 @@ export default async () => {
       }
 
       wlog("intercepted: " + urlStr.slice(0, 80))
-
-      // ponytail: extract key, inject into request
       const { key } = r.use()
       wlog("injected key=" + key.slice(-4))
 

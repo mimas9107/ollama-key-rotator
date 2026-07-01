@@ -46,12 +46,17 @@ type KeyState = { ok: boolean; nextAt: number; consecutive: number; failReason?:
 
 ### 3.1 Cooldown 規則（reason-specific）
 
-| Reason  | Cooldown    | Auto-revive | 場景          |
-|---------|-------------|-------------|---------------|
-| `rate`  | 60s × mult  | 是          | 429 rate limit |
-| `auth`  | 5min × mult | 是          | 401 未授權     |
-| `quota` | 1h × mult   | 是          | 402/429 配額   |
-| `weekly`| 7d          | **否**      | 每週用量上限   |
+| Reason  | Cooldown        | Auto-revive | Hard retire    | 場景                |
+|---------|-----------------|-------------|----------------|---------------------|
+| `rate`  | 60s × mult cap 8x | 是          | 否             | 429 rate limit       |
+| `auth`  | 5min × mult cap 8x | 是          | **累犯 3 次**  | 401 未授權           |
+| `quota` | fixed 5h        | 是          | 否             | 402/429 session 配額 |
+| `weekly`| fixed 7d        | 是          | 否             | 每週用量上限         |
+
+修正說明：
+- `quota` 基於 Ollama Free Tier session window（3~5h），採固定 5h，**不累乘**
+- `weekly` 基於 7 天重置週期，採固定 7d，**可自動復活**（原 v0.1 永不復活是錯的）
+- `auth` 累犯 3 次 → hard retire，`pick()` 完全跳過，需 `unretire()` 才復活
 
 ## 4. 演算法
 
@@ -168,24 +173,84 @@ function wlog(...args) {
 }
 ```
 
+### 5.7 持久化（v0.2）
+
+**路徑**：`~/.config/opencode/ollama-key-rotator-state.json`，可透過 `OLLAMA_KEY_ROTATOR_STATE` 覆寫。
+
+**格式**：
+```json
+{
+  "version": 1,
+  "savedAt": 1700000000000,
+  "keys": {
+    "ZGLU(57)": {
+      "ok": false,
+      "nextAt": 1700000600000,
+      "consecutive": 0,
+      "markedBadAt": 1700000000000,
+      "failReason": "auth",
+      "retired": true,
+      "failCount": 3
+    }
+  }
+}
+```
+
+**索引**：`last 8 chars (length)` — 不洩漏完整 key，但可在 restart 時 match。
+
+**時機**：
+- `markBad()` → 立即寫入
+- `revive()` / `retire()` / `unretire()` → 立即寫入
+
+**原子寫入**：先寫 `.tmp` 再 `rename`，避免寫入中斷導致檔案損毀。
+
+**啟動還原**：
+- init 時讀取，依 key suffix match 還原 state
+- 若 retired key 已超過 `retireDurationMs`（預設 24h）無人管理 → auto-unretire
+
 ## 6. 介面（TypeScript）
 
 ```ts
-type KeyState = { ok: boolean; nextAt: number; consecutive: number; failReason?: string }
+type KeyState = {
+  ok: boolean
+  nextAt: number
+  consecutive: number
+  markedBadAt?: number
+  failReason?: string
+  retired?: boolean
+}
+
+type PersistedKeyState = {
+  ok: boolean
+  nextAt: number
+  consecutive: number
+  markedBadAt?: number
+  failReason?: string
+  retired?: boolean
+  failCount: number
+}
 
 type RotatorOpts = {
   keys: string[]
-  cooldownMs?: number
-  minSwitchMs?: number
-  maxCooldownMult?: number
-  consecForceRotate?: number
+  rateCooldownMs?: number        // default 60s
+  quotaCooldownMs?: number       // default 5h (18_000_000)
+  weeklyCooldownMs?: number      // default 7d
+  authCooldownMs?: number        // default 5min
+  minSwitchMs?: number           // default 20s
+  maxCooldownMult?: number       // default 8
+  consecForceRotate?: number     // default 5
+  retireThreshold?: number       // default 3 (auth failures)
+  retireDurationMs?: number      // default 24h (auto-unretire after)
+  persistPath?: string           // state file path
   now?: () => number
 }
 
 class Rotator {
   constructor(opts: RotatorOpts)
   pick(): string
-  markBad(k: string, reason?: string): number
+  markBad(k: string, reason?: FailReason): number
+  retire(k: string): void
+  unretire(k: string): void
   revive(k: string): boolean
   use(): { key: string; switched: boolean; revived: boolean; consecutive: number }
 }
@@ -196,16 +261,17 @@ class Rotator {
 | 版本 | 功能                                          | 優先級 |
 |------|-----------------------------------------------|--------|
 | v0.1 | 多 key 輪替 + 切換節流 + 升級冷卻              | **完成** |
-| v0.2 | per-key sliding-window rate budget             | 中     |
-| v0.3 | markBad 過濾 providerID（避免誤標別的 provider）| 高     |
-| v0.4 | 持久化 keyState / failCount 到磁碟             | 中     |
+| v0.2 | **Hard Retirement + 持久化 + 修正 cooldown規則** | **完成** |
+| v0.3 | per-key sliding-window rate budget             | 中     |
+| v0.4 | markBad 過濾 providerID（避免誤標別的 provider）| 高     |
 | v0.5 | 全 key cooling 時主動通知使用者（不 retry）    | 低     |
 | v0.6 | 多 provider 支援（不只是 ollama-cloud）        | 低     |
 
 ## 8. 待解決
 
-- **Double-init**: Plugin 執行兩次 `init`（module-level code runs twice），需加 `let initialized = false` guard
-- **Key valid**: v0.1 實測時部分 key 已過期（401），需使用者定期更新
+- ~~**Double-init**~~ → 已加 `let initialized = false` guard（v0.2 已修復）
+- **Key valid**: 實測時部分 key 已過期（401），需使用者定期更新
+- **State file GC**: retired key 在 state file 中永久累積，需清理機制
 
 ## 9. 環境需求
 

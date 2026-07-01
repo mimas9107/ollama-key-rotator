@@ -2,10 +2,10 @@
 name: "ollama-key-rotator"
 description: "專案起緣、開發藍圖與迭代計畫"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/07/01 03:50:00"
-project_version: "0.1.0"
+modified_date: "2026/07/01 08:30:00"
+project_version: "0.2.0"
 document_version: "1.0.0"
-agent_sign: ["mimas", "opencode/minimax-m3"]
+agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free"]
 ---
 
 # INIT — 專案起緣與開發藍圖
@@ -37,10 +37,10 @@ agent_sign: ["mimas", "opencode/minimax-m3"]
 
 | 版本 | 主題                              | 備註                  |
 |------|-----------------------------------|-----------------------|
-| v0.1 | 多 key 輪替 + 切換節流 + 升級冷卻 | **目前**              |
-| v0.2 | per-key sliding-window rate budget | 防止隱形 throttle    |
-| v0.3 | markBad 過濾 providerID           | 多 provider 支援前置  |
-| v0.4 | 持久化 state                      | 跨 opencode 重啟保留  |
+| v0.1 | 多 key 輪替 + 切換節流 + 升級冷卻 | **完成**              |
+| v0.2 | **Hard Retirement + 持久化 + Cooldown修正** | **目前** |
+| v0.3 | per-key sliding-window rate budget | 防止隱形 throttle    |
+| v0.4 | markBad 過濾 providerID           | 多 provider 支援前置  |
 | v0.5 | 全 cooling 時主動通知             | UX 改善              |
 
 ## 風險與限制

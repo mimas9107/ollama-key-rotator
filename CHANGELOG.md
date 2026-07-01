@@ -2,13 +2,42 @@
 name: "ollama-key-rotator"
 description: "版本變更記錄"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/07/01 07:50:00"
-project_version: "0.1.0"
-document_version: "1.1.0"
+modified_date: "2026/07/01 08:30:00"
+project_version: "0.2.0"
+document_version: "1.0.0"
 agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free"]
 ---
 
 # CHANGELOG
+
+## [0.2.0] — 2026-07-01
+
+### Added
+
+- **Hard Retirement** (`retire()` / `unretire()`)
+  - `auth` 累犯 3 次 → 自動 hard retire，`pick()` 完全跳過
+  - 需 `unretire()` 手動復活（重啟 opencode 亦可）
+  - `retireDurationMs` 預設 24h，過期 auto-unretire
+  - `retireThreshold` 可調（預設 3）
+- **State 持久化**
+  - 儲存於 `~/.config/opencode/ollama-key-rotator-state.json`
+  - 可透過 `OLLAMA_KEY_ROTATOR_STATE` 覆寫路徑
+  - 原子寫入（先寫 `.tmp` 再 `rename`）
+  - init 時自動還原 state
+  - key 索引使用 `last 8 chars (length)`，不洩漏完整 key
+- **Double-init guard** (`let initialized = false`)
+- 測試從 20 擴充到 20 個（新增 retire/unretire/retired pick 測試）
+
+### Changed
+
+- `quota` cooldown：**1h × mult** → **fixed 5h**（符合 Ollama Free Tier session window 3~5h）
+- `weekly` cooldown：**7d × mult, never-revive** → **fixed 7d, auto-revive**（7 天重置後即可復活）
+- 移除 `quotaFailCount` / `weeklyFailCount` 獨立計數器（不再需要累乘）
+
+### Fixed
+
+- `revive()` 對 `weekly` 不再永遠回傳 false
+- 持久化的 retired key 會記錄 `markedBadAt`，可作為何時重試的依據
 
 ## [0.1.0] — 2026-07-01
 

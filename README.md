@@ -43,7 +43,10 @@ npx -y bun test tests/
 
 - 最多 4 把 Ollama Cloud key 自動輪替（`globalThis.fetch` monkey-patch）
 - 切換節流：兩次切換至少 20s 間隔
-- 失敗升級冷卻：rate=60s, auth=5min, quota=1h, weekly=7d（永不復活）
+- 失敗升級冷卻：rate=60s, auth=5min, quota= **fixed 5h** , weekly= **fixed 7d**
+- `auth` 累犯 3 次 → **Hard Retirement**，`pick()` 跳過，需手動復活
+- State 持久化：`~/.config/opencode/ollama-key-rotator-state.json`
+- Double-init guard
 - 連續 5 次同一 key 觸發「建議輪替」標記
 - 訂閱 `session.error` 事件，攔 401/429/402 自動 markBad
 - retry once on failure，自動換下一把可用 key
@@ -52,7 +55,7 @@ npx -y bun test tests/
 
 ## 版本
 
-v0.1 — 初始版本：多 key 輪替 + 切換節流 + 升級冷卻（已實測驗證通過）
+v0.2 — Hard Retirement + 持久化 + Cooldown 規則修正
 
 ## 文件
 
