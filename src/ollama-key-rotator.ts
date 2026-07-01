@@ -267,12 +267,19 @@ function wlog(msg: string) {
 }
 
 function loadKeys(): string[] {
-  return [
+  const keys = [
     process.env.OLLAMA_API_KEY_A,
     process.env.OLLAMA_API_KEY_B,
     process.env.OLLAMA_API_KEY_C,
     process.env.OLLAMA_API_KEY_D,
   ].filter((k): k is string => !!k)
+  if (keys.length) return keys
+  try {
+    const f = process.env.OLLAMA_KEY_ROTATOR_KEYS ||
+      require("path").join(require("os").homedir(), ".config", "opencode", "ollama-keys.json")
+    return JSON.parse(requireFS().readFileSync(f, "utf-8")) as string[]
+  } catch {}
+  return []
 }
 
 function defaultPersistPath(): string {

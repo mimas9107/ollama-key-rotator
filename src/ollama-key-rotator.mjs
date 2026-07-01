@@ -232,12 +232,19 @@ class Rotator {
 }
 
 function loadKeys() {
-  return [
+  const keys = [
     process.env.OLLAMA_API_KEY_A,
     process.env.OLLAMA_API_KEY_B,
     process.env.OLLAMA_API_KEY_C,
     process.env.OLLAMA_API_KEY_D,
   ].filter(Boolean)
+  if (keys.length) return keys
+  try {
+    const f = process.env.OLLAMA_KEY_ROTATOR_KEYS ||
+      path.join(require("os").homedir(), ".config", "opencode", "ollama-keys.json")
+    return JSON.parse(fs.readFileSync(f, "utf-8"))
+  } catch {}
+  return []
 }
 
 export default async () => {
