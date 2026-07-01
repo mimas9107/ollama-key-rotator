@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "savedAt": 1782893796386,
+  "logEnabled": true,
+  "keys": {
+    "ZGLU(57)": {
+      "ok": false,
+      "nextAt": 1783498596386,
+      "consecutive": 0,
+      "markedBadAt": 1782893796386,
+      "failReason": "weekly",
+      "retired": false,
+      "failCount": 1
+    },
+    "WPsF(57)": {
+      "ok": true,
+      "nextAt": 0,
+      "consecutive": 3,
+      "failCount": 0
+    },
+    "2Q9M(57)": {
+      "ok": true,
+      "nextAt": 0,
+      "consecutive": 0,
+      "failCount": 0
+    },
+    "O7Q(57)": {
+      "ok": true,
+      "nextAt": 0,
+      "consecutive": 0,
+      "failCount": 0
+    }
+  }
+}

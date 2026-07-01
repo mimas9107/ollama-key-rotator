@@ -191,6 +191,66 @@ function wlog(...args) {
 - 適合長期運行時減少磁碟 I/O
 - init 時從 state file 讀取，設 `false` 後重啟 opencode 生效
 
+### 5.9 State File 完整格式範例
+
+```json
+{
+  "version": 1,
+  "savedAt": 1782893796386,
+  "logEnabled": true,
+  "keys": {
+    "ZGLU(57)": {
+      "ok": false,
+      "nextAt": 1783498596386,
+      "consecutive": 0,
+      "markedBadAt": 1782893796386,
+      "failReason": "weekly",
+      "retired": false,
+      "failCount": 1
+    },
+    "WPsF(57)": {
+      "ok": true,
+      "nextAt": 0,
+      "consecutive": 3,
+      "failCount": 0
+    },
+    "2Q9M(57)": {
+      "ok": true,
+      "nextAt": 0,
+      "consecutive": 0,
+      "failCount": 0
+    },
+    "O7Q(57)": {
+      "ok": true,
+      "nextAt": 0,
+      "consecutive": 0,
+      "failCount": 0
+    }
+  }
+}
+```
+
+**欄位說明：**
+
+| 欄位 | 類型 | 說明 |
+|------|------|------|
+| `version` | number | 格式版本，目前固定 1 |
+| `savedAt` | number | 上次寫入的 Unix timestamp (ms) |
+| `logEnabled` | boolean | 是否寫入 log，`false` 可關閉 |
+| `keys` | object | 各 key 的狀態，key 為 ID（suffix + length） |
+| `ok` | boolean | key 是否可用 |
+| `nextAt` | number | 下次可用時間（Unix ms），0 表示立即可用 |
+| `consecutive` | number | 連續使用次數，達 5 次建議輪換 |
+| `markedBadAt` | number | 上次標記為 bad 的時間戳記 |
+| `failReason` | string | 失敗原因：`rate`, `auth`, `quota`, `weekly` |
+| `retired` | boolean | 是否已 retire（需手動 unretire） |
+| `failCount` | number | 失敗計數（用於線性 backoff） |
+
+**Key ID 格式說明：**
+- 格式：`{suffix}({length})`
+- 例如：`ZGLU(57)` = key結尾是 ZGLU，長度 57
+- 用於避免將完整 API key 寫入磁碟
+
 **路徑**：`~/.config/opencode/ollama-key-rotator-state.json`，可透過 `OLLAMA_KEY_ROTATOR_STATE` 覆寫。
 
 **格式**：
