@@ -2,13 +2,26 @@
 name: "ollama-key-rotator"
 description: "版本變更記錄"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/07/01 08:30:00"
-project_version: "0.2.0"
+modified_date: "2026/07/01 08:45:00"
+project_version: "0.3.0"
 document_version: "1.0.0"
 agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free"]
 ---
 
 # CHANGELOG
+
+## [0.3.0] — 2026-07-01
+
+### Added
+
+- **logEnabled 開關**：寫入 state file 的 `logEnabled: false` 可關閉 log 輸出
+  - init 時從 state file 讀取 `logEnabled` 設定
+  - 預設 `true`，寫入 log；設 `false` 完全不寫入
+  - 適合長期運行時關閉 log 減少磁碟 I/O
+
+### Fixed
+
+- 移除 `process.stderr.write`，不再干擾 opencode TUI
 
 ## [0.2.0] — 2026-07-01
 

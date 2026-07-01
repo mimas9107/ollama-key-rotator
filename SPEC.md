@@ -3,7 +3,7 @@ name: "ollama-key-rotator"
 description: "技術規格文件 — 多 key 輪替 plugin 的演算法、狀態機與 I/O 規範"
 created_date: "2026/07/01 03:50:00"
 modified_date: "2026/07/01 07:50:00"
-project_version: "0.2.0"
+project_version: "0.3.0"
 document_version: "1.1.0"
 agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free"]
 ---
@@ -175,6 +175,22 @@ function wlog(...args) {
 
 ### 5.7 持久化（v0.2）
 
+**狀態檔格式**：
+```json
+{
+  "version": 1,
+  "savedAt": 1700000000000,
+  "logEnabled": true,
+  "keys": { ... }
+}
+```
+
+### 5.8 logEnabled 開關（v0.3）
+
+`logEnabled: false` → 完全停止寫入 `/tmp/ollama-key-rotator.log`
+- 適合長期運行時減少磁碟 I/O
+- init 時從 state file 讀取，設 `false` 後重啟 opencode 生效
+
 **路徑**：`~/.config/opencode/ollama-key-rotator-state.json`，可透過 `OLLAMA_KEY_ROTATOR_STATE` 覆寫。
 
 **格式**：
@@ -262,7 +278,8 @@ class Rotator {
 |------|-----------------------------------------------|--------|
 | v0.1 | 多 key 輪替 + 切換節流 + 升級冷卻              | **完成** |
 | v0.2 | **Hard Retirement + 持久化 + 修正 cooldown規則** | **完成** |
-| v0.3 | per-key sliding-window rate budget             | 中     |
+| v0.3 | **logEnabled 開關** + 移除 stderr              | **完成** |
+| v0.4 | per-key sliding-window rate budget             | 中     |
 | v0.4 | markBad 過濾 providerID（避免誤標別的 provider）| 高     |
 | v0.5 | 全 key cooling 時主動通知使用者（不 retry）    | 低     |
 | v0.6 | 多 provider 支援（不只是 ollama-cloud）        | 低     |

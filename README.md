@@ -3,7 +3,7 @@ name: "ollama-key-rotator"
 description: "opencode plugin: rotate multiple Ollama Cloud API keys with human-like cadence and adaptive backoff"
 created_date: "2026/07/01 03:50:00"
 modified_date: "2026/07/01 07:50:00"
-project_version: "0.2.0"
+project_version: "0.3.0"
 document_version: "1.1.0"
 agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free"]
 ---
@@ -46,6 +46,7 @@ npx -y bun test tests/
 - 失敗升級冷卻：rate=60s, auth=5min, quota= **fixed 5h** , weekly= **fixed 7d**
 - `auth` 累犯 3 次 → **Hard Retirement**，`pick()` 跳過，需手動復活
 - State 持久化：`~/.config/opencode/ollama-key-rotator-state.json`
+- logEnabled 開關：state file 設 `logEnabled: false` 可關閉 log
 - Double-init guard
 - 連續 5 次同一 key 觸發「建議輪替」標記
 - 訂閱 `session.error` 事件，攔 401/429/402 自動 markBad
