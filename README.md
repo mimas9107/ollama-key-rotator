@@ -2,10 +2,10 @@
 name: "ollama-key-rotator"
 description: "opencode plugin: rotate multiple Ollama Cloud API keys with human-like cadence and adaptive backoff"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/07/01 03:50:00"
+modified_date: "2026/07/01 07:50:00"
 project_version: "0.1.0"
-document_version: "1.0.0"
-agent_sign: ["mimas", "opencode/minimax-m3"]
+document_version: "1.1.0"
+agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free"]
 ---
 
 # ollama-key-rotator
@@ -19,7 +19,7 @@ development project.
 ```bash
 git clone <repo-url> ~/projects/ollama-key-rotator
 cd ~/projects/ollama-key-rotator
-ln -s "$(pwd)/src/ollama-key-rotator.ts" ~/.config/opencode/plugins/ollama-key-rotator.ts
+ln -s "$(pwd)/src/ollama-key-rotator.mjs" ~/.config/opencode/plugins/ollama-key-rotator.mjs
 ```
 
 Export 2~4 把 Ollama Cloud API key：
@@ -36,26 +36,27 @@ export OLLAMA_API_KEY_D="..."   # optional
 ## 快速開始
 
 ```bash
-bun test tests/    # 或 npx -y bun test tests/
+npx -y bun test tests/
 ```
 
 ## 功能
 
-- 最多 4 把 Ollama Cloud key 自動輪替
-- 切換節流：兩次切換至少 20s 間隔，避免短時間高頻換 key 觸發節流偵測
-- 失敗升級冷卻：60s → 120s → ... → 8 min（線性，封頂 8x）
-- 連續 5 次使用同一把 key 後觸發「建議輪替」標記
-- 訂閱 `session.error` 事件，攔 401/429 自動 mark current key bad
-- Key mask log：log 只印 `…XXXX(N)`，不洩漏完整 key
+- 最多 4 把 Ollama Cloud key 自動輪替（`globalThis.fetch` monkey-patch）
+- 切換節流：兩次切換至少 20s 間隔
+- 失敗升級冷卻：rate=60s, auth=5min, quota=1h, weekly=7d（永不復活）
+- 連續 5 次同一 key 觸發「建議輪替」標記
+- 訂閱 `session.error` 事件，攔 401/429/402 自動 markBad
+- retry once on failure，自動換下一把可用 key
+- Key mask log：只印 `…XXXX(N)`，不洩漏完整 key
 - 純函式 `Rotator` class，獨立可測
 
 ## 版本
 
-v0.1 — 初始版本：多 key 輪替 + 切換節流 + 升級冷卻
+v0.1 — 初始版本：多 key 輪替 + 切換節流 + 升級冷卻（已實測驗證通過）
 
 ## 文件
 
-- `README-ollama-key-rotator.md` — 詳細使用說明（symlink、tunables、log 格式、未來 hooks）
+- `README-ollama-key-rotator.md` — 詳細使用說明
 - `INIT.md` — 專案起緣與開發藍圖
 - `CHANGELOG.md` — 版本變更記錄
 - `SPEC.md` — 技術規格（演算法、狀態機、I/O）
@@ -72,3 +73,8 @@ npx -y tsc --noEmit
 
 # 改完程式後，重啟 opencode 才生效
 ```
+
+## Compatibility
+
+- opencode ≥ 1.17.12（plugin 使用 `.mjs`，不依賴 opencode hooks）
+- opencode < 1.17.12（需使用 `.ts` + hook 版本）

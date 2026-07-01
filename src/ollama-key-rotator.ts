@@ -1,8 +1,8 @@
 import type { Plugin } from "@opencode-ai/plugin"
 
-export type KeyState = { 
-  ok: boolean; 
-  nextAt: number; 
+export type KeyState = {
+  ok: boolean;
+  nextAt: number;
   consecutive: number;
   markedBadAt?: number;
   failReason?: string;
@@ -44,9 +44,9 @@ export class Rotator {
   constructor(opts: RotatorOpts) {
     this.keys = opts.keys
     this.rateCooldownMs = opts.rateCooldownMs ?? 60_000
-    this.quotaCooldownMs = opts.quotaCooldownMs ?? 3_600_000  // 1 hour
-    this.weeklyCooldownMs = opts.weeklyCooldownMs ?? 7 * 24 * 60 * 60 * 1000  // 7 days
-    this.authCooldownMs = opts.authCooldownMs ?? 300_000  // 5 min
+    this.quotaCooldownMs = opts.quotaCooldownMs ?? 3_600_000
+    this.weeklyCooldownMs = opts.weeklyCooldownMs ?? 7 * 24 * 60 * 60 * 1000
+    this.authCooldownMs = opts.authCooldownMs ?? 300_000
     this.minSwitchMs = opts.minSwitchMs ?? 20_000
     this.maxCooldownMult = opts.maxCooldownMult ?? 8
     this.consecForceRotate = opts.consecForceRotate ?? 5
@@ -79,8 +79,6 @@ export class Rotator {
   markBad(k: string, reason: FailReason = "rate"): number {
     if (!k) return 0
     const now = this.now()
-    
-    // weekly: 7 day cooldown, separate counter, never auto-revive
     if (reason === "weekly") {
       this.weeklyFailCount[k] = (this.weeklyFailCount[k] ?? 0) + 1
       const mult = Math.min(this.weeklyFailCount[k], this.maxCooldownMult)
@@ -88,8 +86,6 @@ export class Rotator {
       this.state[k] = { ok: false, nextAt: now + ms, consecutive: 0, markedBadAt: now, failReason: "weekly" }
       return ms
     }
-
-    // quota: 1h base, separate counter (long-reset failures)
     if (reason === "quota") {
       this.quotaFailCount[k] = (this.quotaFailCount[k] ?? 0) + 1
       const mult = Math.min(this.quotaFailCount[k], this.maxCooldownMult)
@@ -97,8 +93,6 @@ export class Rotator {
       this.state[k] = { ok: false, nextAt: now + ms, consecutive: 0, markedBadAt: now, failReason: "quota" }
       return ms
     }
-
-    // auth or rate: share failCount, different base
     this.failCount[k] = (this.failCount[k] ?? 0) + 1
     const base = reason === "auth" ? this.authCooldownMs : this.rateCooldownMs
     const mult = Math.min(this.failCount[k], this.maxCooldownMult)
@@ -110,7 +104,6 @@ export class Rotator {
   revive(k: string): boolean {
     const st = this.state[k]
     if (!st) return false
-    // weekly 失败不自动复活（需要外部重置）
     if (st.failReason === "weekly") return false
     if (this.now() >= st.nextAt && !st.ok) {
       st.ok = true
@@ -146,11 +139,7 @@ const MASK = (k: string, nextAt?: number) => {
   if (mins <= 0) return base
   return `${base}@${mins}m`
 }
-const LOG = process.env.OLLAMA_KEY_ROTATOR_LOG ?? "/tmp/ollama-key-rotator.log"
-function dbg(...args: unknown[]) {
-  const line = `[${new Date().toISOString()}] ${args.join(" ")}\n`
-  Bun.write(LOG, line, { append: true }).catch(() => {})
-}
+const LOG = "/tmp/ollama-key-rotator.log"
 
 function loadKeys(): string[] {
   return [
@@ -161,89 +150,78 @@ function loadKeys(): string[] {
   ].filter((k): k is string => !!k)
 }
 
+function wlog(msg: string) {
+  try { process.stderr.write(`[ollama-key-rotator] ${msg}\n`) } catch {}
+}
+
 export default (async () => {
-  const keys = loadKeys()
-  if (keys.length < 2) {
-    dbg("WARN need ≥2 keys (found", keys.length, ")")
-    console.warn("[ollama-key-rotator] need ≥2 keys via OLLAMA_API_KEY_A, OLLAMA_API_KEY_B")
+  try {
+    wlog("init starting")
+    const keys = loadKeys()
+    wlog(`keys loaded: ${keys.length}`)
+    if (keys.length < 2) {
+      wlog("need ≥2 keys, returning empty hooks")
+      return {}
+    }
+    const r = new Rotator({ keys })
+
+    const originalFetch = globalThis.fetch
+    wlog(`original fetch: ${typeof originalFetch}`)
+    globalThis.fetch = async (input: any, init?: any) => {
+      const urlStr = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url
+      if (!urlStr || !urlStr.includes("ollama.com")) {
+        return originalFetch(input, init)
+      }
+
+      wlog(`intercepted: ${urlStr.slice(0, 80)}`)
+      const { key, consecutive } = r.use()
+      init = { ...init, headers: { ...init?.headers, Authorization: `Bearer ${key}` } }
+      wlog(`injected key=${key.slice(-4)}`)
+
+      const res = await originalFetch(input, init)
+      wlog(`response: ${res.status}`)
+
+      if (res.status === 429 || res.status === 401 || res.status === 402) {
+        let reason: FailReason = "rate"
+        if (res.status === 401) reason = "auth"
+        else if (res.status === 402) reason = "quota"
+        else {
+          const body = await res.clone().text().catch(() => "")
+          if (/weekly/i.test(body)) reason = "weekly"
+          else if (/quota|usage limit/i.test(body)) reason = "quota"
+        }
+        r.markBad(key, reason)
+        wlog(`markBad reason=${reason} status=${res.status}`)
+        const { key: key2 } = r.use()
+        init.headers = { ...init.headers, Authorization: `Bearer ${key2}` }
+        wlog(`retry with key=${key2.slice(-4)}`)
+        return originalFetch(input, init)
+      }
+
+      return res
+    }
+    wlog("fetch patched OK")
+
+    return {
+      event: async ({ event }: any) => {
+        if (event.type !== "session.error") return
+        const err = event.properties?.error
+        if (!err) return
+        const status = err.data?.statusCode
+        const msg = err.data?.message ?? ""
+        let reason: FailReason = "rate"
+        if (err.name === "ProviderAuthError" || status === 401) reason = "auth"
+        else if (/weekly/i.test(msg)) reason = "weekly"
+        else if (/quota|Too Many|usage limit/i.test(msg)) reason = "quota"
+        else if (status === 429) reason = "rate"
+        if (reason === "rate" && status !== 429 && err.name !== "ProviderAuthError") return
+        r.markBad(r.currentKey, reason)
+        wlog(`markBad via event reason=${reason}`)
+      },
+    }
+  } catch (err: any) {
+    console.error("[ollama-key-rotator] FATAL:", err?.message ?? err)
+    try { wlog(`FATAL: ${err?.message ?? ""}`) } catch {}
     return {}
-  }
-  dbg("init OK keys=", keys.length)
-  const r = new Rotator({ keys })
-
-  return {
-    event: async ({ event }: { event: { type: string; properties?: { error?: any } } }) => {
-      if (event.type !== "session.error") return
-      const err = event.properties?.error as
-        | { name: string; data?: { providerID?: string; statusCode?: number; isRetryable?: boolean; message?: string } }
-        | undefined
-      if (!err) {
-        dbg("event.session.error without error object")
-        return
-      }
-      const status = err.data?.statusCode
-      const msg = err.data?.message ?? ""
-      dbg("session.error raw name=", err.name, "status=", status ?? "(n/a)", "msg=", msg.slice(0, 100))
-
-      let reason: FailReason = "rate"
-      if (err.name === "ProviderAuthError" || status === 401) {
-        reason = "auth"
-      } else if (/weekly/i.test(msg)) {
-        reason = "weekly"
-      } else if (/quota|Too Many|usage limit/i.test(msg)) {
-        reason = "quota"
-      } else if (status === 429) {
-        reason = "rate"
-      }
-
-      if (reason === "rate" && status !== 429 && err.name !== "ProviderAuthError") {
-        dbg("event.session.error not a key failure, skipping")
-        return
-      }
-
-      const cooldown = r.markBad(r.currentKey, reason)
-      const st = r.state[r.currentKey]
-      dbg(
-        "markBad reason=", reason, "name=", err.name, "status=", status ?? "(n/a)",
-        "key_index=", r.keys.indexOf(r.currentKey), "key=", r.currentKey ? MASK(r.currentKey, st?.nextAt) : "(none)",
-        "cooldown_ms=", cooldown, "nextAt=", st?.nextAt ? new Date(st.nextAt).toISOString() : "(n/a)",
-      )
-    },
-    "chat.message": async (input: any, output: { message?: any; parts?: { type?: string; text?: string }[] }) => {
-      // ponytail: fallback — scan every response for quota/key-failure text
-      const providerId = input.model?.providerID
-      if (providerId !== "ollama-cloud") return
-      const text = (output.parts ?? []).map(p => p.text ?? "").join(" ")
-      const errMsg = text.match(/(Too Many Requests|usage limit|quota|weekly limit|rate limit)/i)
-      if (!errMsg) return
-      const match = errMsg[1]
-      let reason: FailReason = "rate"
-      if (/weekly/i.test(match)) reason = "weekly"
-      else if (/quota|usage limit/i.test(match)) reason = "quota"
-      r.markBad(r.currentKey, reason)
-      const st = r.state[r.currentKey]
-      dbg(
-        "markBad via chat.message reason=", reason,
-        "key_index=", r.keys.indexOf(r.currentKey), "key=", r.currentKey ? MASK(r.currentKey, st?.nextAt) : "(none)",
-        "matched=", match,
-      )
-    },
-    "chat.headers": (input: any, output: { headers: Record<string, string> }) => {
-      const providerId = input.model?.providerID
-      if (providerId !== "ollama-cloud") {
-        dbg("skip provider=", providerId ?? "(none)", "model=", input.model?.id ?? "(none)")
-        return
-      }
-      const { key, switched, revived, consecutive } = r.use()
-      const st = r.state[key]
-      if (switched) dbg("switch key_index=", r.keys.indexOf(key), "key=", MASK(key, st?.nextAt))
-      if (revived) dbg("key revived: index=", r.keys.indexOf(key), "key=", MASK(key))
-      output.headers = { ...output.headers, Authorization: `Bearer ${key}` }
-      dbg(
-        "inject model=", input.model?.id ?? "(none)",
-        "key_index=", r.keys.indexOf(key), "key=", MASK(key, st?.nextAt),
-        "consecutive=", consecutive,
-      )
-    },
   }
 }) satisfies Plugin

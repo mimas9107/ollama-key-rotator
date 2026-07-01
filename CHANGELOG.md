@@ -2,17 +2,17 @@
 name: "ollama-key-rotator"
 description: "版本變更記錄"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/07/01 03:50:00"
+modified_date: "2026/07/01 07:50:00"
 project_version: "0.1.0"
-document_version: "1.0.0"
-agent_sign: ["mimas", "opencode/minimax-m3"]
+document_version: "1.1.0"
+agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free"]
 ---
 
 # CHANGELOG
 
 ## [0.1.0] — 2026-07-01
 
-### Added
+### Added (initial)
 
 - 多 key 輪替 plugin `src/ollama-key-rotator.ts`
   - 從 `OLLAMA_API_KEY_A` ~ `D` 載入 2~4 把 key
@@ -29,3 +29,31 @@ agent_sign: ["mimas", "opencode/minimax-m3"]
 - 測試 `tests/pick.test.ts`：11 個 bun test 涵蓋 pick / markBad / use 行為
 - 專案文件 INIT.md, README.md, CHANGELOG.md, SPEC.md, MEMOIR.md
 - symlink 部署：`~/.config/opencode/plugins/ollama-key-rotator.ts -> <project>/src/ollama-key-rotator.ts`
+
+### Changed (post-v0.1)
+
+- **架構轉換**: `chat.headers` hook → `globalThis.fetch` monkey-patch
+  - opencode 1.17.12 不再對 npm-based provider (`@ai-sdk/openai-compatible`) 發送 `chat.headers` / `chat.message` / `chat.params` hook
+  - 改為攔截 `ollama.com` 網域的所有 `fetch` 請求，注入 `Authorization` header
+- **檔案格式**: 新增 `src/ollama-key-rotator.mjs`（ESM JavaScript）
+  - opencode 1.17.12 plugin loader 拒絕 `.ts` 檔中有 mid-file `import`
+  - `.mjs` 搭配 top-level `import` + `createRequire` 可正常載入
+  - `.ts` 保留供測試 import `Rotator` class
+- **Log 機制**: `Bun.write` → `fs.openSync` + `fs.writeSync`
+  - opencode 1.17.12 抑制 plugin init 期間的非同步 I/O
+  - sync write 保證 log 在 plugin 初始化完成前寫入
+- **Request 修復**: `{ ...headers }` spread → `new Request(input, init)`
+  - `Headers` object 不可 spread，會遺失所有 header 內容
+  - `new Request()` 保留原始 method/body/headers，可直接 `.headers.set()`
+- **錯誤處理**: 新增 reason-specific cooldowns（`rate=60s`, `auth=5min`, `quota=1h`, `weekly=7d never-revive`）
+- **測試擴充**: 從 11 個測試增加到 16 個，涵蓋 retry 與錯誤分類邏輯
+- **雙重 init 問題**: 發現 plugin 會執行 `init` 兩次（module loaded twice），需加 double-init guard
+
+### Verified
+
+- Plugin 成功 intercept ollama.com/v1/chat/completions 請求
+- Key injection 正確（`injected key=XXXX` log 確認）
+- Key A (ZGLU): 429 weekly limit → markBad → retry with next key
+- Key B (WPsF): **200 OK**（該 key 正常運作）
+- Key C (2Q9M): 401 過期 → markBad
+- 完整輪替鏈：intercepted → injected → response → markBad → retry → retry response
