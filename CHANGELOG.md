@@ -10,9 +10,18 @@ agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free"]
 
 # CHANGELOG
 
-## [0.3.0] — 2026-07-01
+## [0.3.0] — 2026-07-02
 
 ### Added
+
+- **Weekly Warning 警示機制**
+  - 每 key 獨立累計 `weeklyCount`，每次 fetch 200 時 +1
+  - 達到 `OLLAMA_WEEKLY_WARN_THRESHOLD`（預設 140）→ 觸發 one-shot 警示
+  - 警示行為：toast 通知 + 輸入框附加「本 key 本週 API 用量已達警戒線，請盡快將目前任務收尾或切換至輕量任務。」
+  - `weeklyWarn = true` 標記該 key 已被警示，後續不再重複觸發
+  - `revive()`（weekly 7 天後復活）時清除 `weeklyWarn` 與 `weeklyCount`
+  - 可編輯 state file 的 `weeklyCount` 從 Ollama 後台同步起始值
+  - 閾值可透過 `OLLAMA_WEEKLY_WARN_THRESHOLD` 環境變數調整
 
 - **logEnabled 開關**：寫入 state file 的 `logEnabled: false` 可關閉 log 輸出
   - init 時從 state file 讀取 `logEnabled` 設定

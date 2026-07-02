@@ -7,6 +7,8 @@ export type KeyState = {
   markedBadAt?: number;
   failReason?: string;
   retired?: boolean;
+  weeklyWarn?: boolean;
+  weeklyCount?: number;
 }
 
 export type FailReason = "auth" | "quota" | "weekly" | "rate"
@@ -19,6 +21,8 @@ export type PersistedKeyState = {
   failReason?: string
   retired?: boolean
   failCount: number
+  weeklyWarn?: boolean
+  weeklyCount?: number
 }
 
 export type RotatorOpts = {
@@ -32,6 +36,7 @@ export type RotatorOpts = {
   consecForceRotate?: number
   retireThreshold?: number
   retireDurationMs?: number
+  weeklyWarnThreshold?: number
   persistPath?: string
   now?: () => number
 }
@@ -51,6 +56,7 @@ export class Rotator {
   readonly consecForceRotate: number
   readonly retireThreshold: number
   readonly retireDurationMs: number
+  readonly weeklyWarnThreshold: number
   readonly persistPath?: string
   private readonly now: () => number
 
@@ -71,6 +77,7 @@ export class Rotator {
     this.consecForceRotate = opts.consecForceRotate ?? 5
     this.retireThreshold = opts.retireThreshold ?? 3
     this.retireDurationMs = opts.retireDurationMs ?? 24 * 60 * 60 * 1000
+    this.weeklyWarnThreshold = opts.weeklyWarnThreshold ?? 140
     this.persistPath = opts.persistPath
     this.now = opts.now ?? Date.now
 
@@ -91,10 +98,12 @@ export class Rotator {
           markedBadAt: saved.markedBadAt,
           failReason: saved.failReason,
           retired: saved.retired,
+          weeklyWarn: saved.weeklyWarn,
+          weeklyCount: saved.weeklyCount ?? 0,
         }
         this.failCount[k] = saved.failCount
       } else {
-        this.state[k] = { ok: true, nextAt: 0, consecutive: 0 }
+        this.state[k] = { ok: true, nextAt: 0, consecutive: 0, weeklyCount: 0 }
         this.failCount[k] = 0
       }
     }
@@ -177,6 +186,20 @@ export class Rotator {
     this.save()
   }
 
+  // 回傳 true 代表首次觸發 weeklyWarn（呼叫端應發 toast + appendPrompt）
+  recordSuccess(k: string): boolean {
+    const st = this.state[k]
+    if (!st) return false
+    st.weeklyCount = (st.weeklyCount ?? 0) + 1
+    if (st.weeklyCount >= this.weeklyWarnThreshold && !st.weeklyWarn) {
+      st.weeklyWarn = true
+      this.save()
+      return true
+    }
+    this.save()
+    return false
+  }
+
   revive(k: string): boolean {
     const st = this.state[k]
     if (!st) return false
@@ -185,6 +208,8 @@ export class Rotator {
       st.ok = true
       st.consecutive = 0
       st.failReason = undefined
+      st.weeklyWarn = false
+      st.weeklyCount = 0
       this.failCount[k] = 0
       this.save()
       return true
@@ -222,6 +247,8 @@ export class Rotator {
           failReason: st.failReason,
           retired: st.retired,
           failCount: this.failCount[k] ?? 0,
+          weeklyWarn: st.weeklyWarn,
+          weeklyCount: st.weeklyCount ?? 0,
         }
       }
       const data = JSON.stringify({ version: 1, savedAt: this.now(), logEnabled: LOG_ENABLED, keys })
@@ -293,7 +320,7 @@ function defaultPersistPath(): string {
 
 let initialized = false
 
-export default (async () => {
+export default (async ({ client }: any) => {
   if (initialized) return {}
   initialized = true
   try {
@@ -304,7 +331,8 @@ export default (async () => {
       wlog("need ≥2 keys, returning empty hooks")
       return {}
     }
-    const r = new Rotator({ keys, persistPath: defaultPersistPath() })
+    const weeklyWarnThreshold = parseInt(process.env.OLLAMA_WEEKLY_WARN_THRESHOLD ?? "140", 10)
+    const r = new Rotator({ keys, persistPath: defaultPersistPath(), weeklyWarnThreshold })
 
     const originalFetch = globalThis.fetch
     wlog(`original fetch: ${typeof originalFetch}`)
@@ -321,6 +349,20 @@ export default (async () => {
 
       const res = await originalFetch(input, init)
       wlog(`response: ${res.status}`)
+
+      if (res.status === 200) {
+        const warned = r.recordSuccess(key)
+        if (warned) {
+          wlog(`weeklyWarn triggered for key=${MASK(key)} count=${r.state[key].weeklyCount}`)
+          // ponytail: fire-and-forget, toast/appendPrompt failure must not break the response chain
+          Promise.resolve().then(async () => {
+            try {
+              await client.tui.showToast({ body: { message: `[key-rotator] ${keyId(key)} 本週用量達 ${r.state[key].weeklyCount} 次，建議任務作一個段落`, variant: "warning" } })
+              await client.tui.appendPrompt({ body: { text: "\n\n> [key-rotator 警示] 本 key 本週 API 用量已達警戒線，請盡快將目前任務收尾或切換至輕量任務。" } })
+            } catch (e: any) { wlog(`weeklyWarn notify failed: ${e?.message}`) }
+          })
+        }
+      }
 
       if (res.status === 429 || res.status === 401 || res.status === 402) {
         let reason: FailReason = "rate"

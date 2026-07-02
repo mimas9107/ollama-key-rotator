@@ -53,10 +53,42 @@ npx -y bun test tests/
 - retry once on failure，自動換下一把可用 key
 - Key mask log：只印 `…XXXX(N)`，不洩漏完整 key
 - 純函式 `Rotator` class，獨立可測
+- **Weekly Warning**：每 key 累積達 140 次（`OLLAMA_WEEKLY_WARN_THRESHOLD` 可調）→ toast + 輸入框附加警示
 
 ## 版本
 
 v0.2 — Hard Retirement + 持久化 + Cooldown 規則修正
+
+v0.3 — Weekly Warning 警示機制
+
+## Weekly Warning 說明
+
+每把 key 的 `weeklyCount` 獨立累計，預設 140 次觸發警示。
+
+### 警示行為
+
+- **Toast**：跳出警告訊息
+- **Append Prompt**：在輸入框附加「本 key 本週 API 用量已達警戒線，請盡快將目前任務收尾或切換至輕量任務。」
+
+### 閾值設定
+
+```bash
+export OLLAMA_WEEKLY_WARN_THRESHOLD=120  # 預設 140
+```
+
+### 手動同步（罕見）
+
+若從 Ollama 網頁查到 key 已使用 N 次，可直接編輯 state file 的 `weeklyCount`：
+
+```json
+{
+  "keys": {
+    "...ZGLU(57)": { "weeklyCount": 43, ... }
+  }
+}
+```
+
+通常只需要在**新 key 啟用時**從後台查到起始值填入，之後由 plugin 自動累加。
 
 ## 文件
 

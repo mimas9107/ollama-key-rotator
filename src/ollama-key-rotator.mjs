@@ -55,6 +55,7 @@ class Rotator {
   consecForceRotate = 5
   retireThreshold = 3
   retireDurationMs = 24 * 60 * 60 * 1000
+  weeklyWarnThreshold = 140
   now = Date.now
   persistPath = ""
 
@@ -85,10 +86,12 @@ class Rotator {
           markedBadAt: saved.markedBadAt,
           failReason: saved.failReason,
           retired: saved.retired,
+          weeklyWarn: saved.weeklyWarn,
+          weeklyCount: saved.weeklyCount ?? 0,
         }
         this.failCount[k] = saved.failCount
       } else {
-        this.state[k] = { ok: true, nextAt: 0, consecutive: 0 }
+        this.state[k] = { ok: true, nextAt: 0, consecutive: 0, weeklyCount: 0 }
         this.failCount[k] = 0
       }
     }
@@ -171,6 +174,19 @@ class Rotator {
     this.save()
   }
 
+  recordSuccess(k) {
+    const st = this.state[k]
+    if (!st) return false
+    st.weeklyCount = (st.weeklyCount ?? 0) + 1
+    if (st.weeklyCount >= this.weeklyWarnThreshold && !st.weeklyWarn) {
+      st.weeklyWarn = true
+      this.save()
+      return true
+    }
+    this.save()
+    return false
+  }
+
   revive(k) {
     const st = this.state[k]
     if (!st) return false
@@ -179,6 +195,8 @@ class Rotator {
       st.ok = true
       st.consecutive = 0
       st.failReason = undefined
+      st.weeklyWarn = false
+      st.weeklyCount = 0
       this.failCount[k] = 0
       this.save()
       return true
@@ -216,6 +234,8 @@ class Rotator {
           failReason: st.failReason,
           retired: st.retired,
           failCount: this.failCount[k] ?? 0,
+          weeklyWarn: st.weeklyWarn,
+          weeklyCount: st.weeklyCount ?? 0,
         }
       }
       const data = JSON.stringify({
@@ -247,7 +267,7 @@ function loadKeys() {
   return []
 }
 
-export default async () => {
+export default async ({ client }) => {
   if (initialized) {
     wlog("init skipped (already initialized)")
     return {}
@@ -261,7 +281,8 @@ export default async () => {
       wlog("need >=2 keys, returning empty hooks")
       return {}
     }
-    const r = new Rotator({ keys, persistPath: defaultPersistPath() })
+    const weeklyWarnThreshold = parseInt(process.env.OLLAMA_WEEKLY_WARN_THRESHOLD ?? "140", 10)
+    const r = new Rotator({ keys, persistPath: defaultPersistPath(), weeklyWarnThreshold })
 
     const originalFetch = globalThis.fetch
     wlog("original fetch: " + typeof originalFetch)
@@ -280,6 +301,20 @@ export default async () => {
 
       let res = await originalFetch(req)
       wlog("response: " + res.status)
+
+      if (res.status === 200) {
+        const warned = r.recordSuccess(key)
+        if (warned) {
+          wlog("weeklyWarn triggered for key=" + key.slice(-4) + " count=" + r.state[key].weeklyCount)
+          // ponytail: fire-and-forget，toast/appendPrompt 失敗不能中斷 response 鏈
+          Promise.resolve().then(async () => {
+            try {
+              await client.tui.showToast({ body: { message: "[key-rotator] " + key.slice(-8) + "(" + key.length + ") 本週用量達 " + r.state[key].weeklyCount + " 次，建議任務作一個段落", variant: "warning" } })
+              await client.tui.appendPrompt({ body: { text: "\n\n> [key-rotator 警示] 本 key 本週 API 用量已達警戒線，請盡快將目前任務收尾或切換至輕量任務。" } })
+            } catch (e) { wlog("weeklyWarn notify failed: " + (e?.message ?? e)) }
+          })
+        }
+      }
 
       if (res.status === 429 || res.status === 401 || res.status === 402) {
         let reason = "rate"
