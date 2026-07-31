@@ -2,10 +2,10 @@
 name: "ollama-key-rotator"
 description: "opencode plugin: rotate multiple Ollama Cloud API keys with human-like cadence and adaptive backoff"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/07/01 07:50:00"
-project_version: "0.3.0"
+modified_date: "2026/07/31 11:30:00"
+project_version: "0.5.0-dev"
 document_version: "1.1.0"
-agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free"]
+agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free", "opencode/big-pickle"]
 ---
 
 # ollama-key-rotator
@@ -53,27 +53,30 @@ npx -y bun test tests/
 - retry once on failure，自動換下一把可用 key
 - Key mask log：只印 `…XXXX(N)`，不洩漏完整 key
 - 純函式 `Rotator` class，獨立可測
-- **Weekly Warning**：每 key 累積達 140 次（`OLLAMA_WEEKLY_WARN_THRESHOLD` 可調）→ toast + 輸入框附加警示
+- **Weekly Warning**：每 key 以 `weeklyCount / weeklyRequestCap` 比率計算，77% 警示、95% 緊急（`OLLAMA_WEEKLY_REQUEST_CAP/_WARN_RATIO/_CRIT_RATIO` 可調）→ toast + 輸入框附加警示
 
 ## 版本
 
 v0.2 — Hard Retirement + 持久化 + Cooldown 規則修正
 
-v0.3 — Weekly Warning 警示機制
+v0.5 — Weekly Request Waterline（比率式週警示，experiment-backed）
 
 ## Weekly Warning 說明
 
-每把 key 的 `weeklyCount` 獨立累計，預設 140 次觸發警示。
+每把 key 的 `weeklyCount` 獨立累計，以「使用次數 / 每週配額」的比率觸發警示。ollama 每週配額以 **requests 計數**（實驗得 cap ≈ 668 次/週/key）。
 
 ### 警示行為
 
-- **Toast**：跳出警告訊息
-- **Append Prompt**：在輸入框附加「本 key 本週 API 用量已達警戒線，請盡快將目前任務收尾或切換至輕量任務。」
+- **77%（warn）**：跳 Toast「本週用量已達 N%，建議任務作一個段落」
+- **95%（crit）**：Toast + 在輸入框 appendPrompt「本 key 本週 API 用量已達警戒線，請盡快將目前任務收尾或切換至輕量任務。」
+- 兩者皆 one-shot，每 key 每週各觸發一次，`revive()` 時重設
 
 ### 閾值設定
 
 ```bash
-export OLLAMA_WEEKLY_WARN_THRESHOLD=120  # 預設 140
+export OLLAMA_WEEKLY_REQUEST_CAP=668       # 每 key 每週配額（預設 668）
+export OLLAMA_WEEKLY_REQUEST_WARN_RATIO=0.77  # 預設 0.77
+export OLLAMA_WEEKLY_REQUEST_CRIT_RATIO=0.95  # 預設 0.95
 ```
 
 ### 手動同步（罕見）

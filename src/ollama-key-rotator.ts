@@ -8,6 +8,7 @@ export type KeyState = {
   failReason?: string;
   retired?: boolean;
   weeklyWarn?: boolean;
+  weeklyCritWarn?: boolean;
   weeklyCount?: number;
 }
 
@@ -21,8 +22,9 @@ export type PersistedKeyState = {
   failReason?: string
   retired?: boolean
   failCount: number
-  weeklyWarn?: boolean
   weeklyCount?: number
+  weeklyWarn?: boolean
+  weeklyCritWarn?: boolean
 }
 
 export type RotatorOpts = {
@@ -36,7 +38,9 @@ export type RotatorOpts = {
   consecForceRotate?: number
   retireThreshold?: number
   retireDurationMs?: number
-  weeklyWarnThreshold?: number
+  weeklyRequestCap?: number
+  weeklyRequestWarnRatio?: number
+  weeklyRequestCritRatio?: number
   persistPath?: string
   now?: () => number
 }
@@ -56,7 +60,9 @@ export class Rotator {
   readonly consecForceRotate: number
   readonly retireThreshold: number
   readonly retireDurationMs: number
-  readonly weeklyWarnThreshold: number
+  readonly weeklyRequestCap: number
+  readonly weeklyRequestWarnRatio: number
+  readonly weeklyRequestCritRatio: number
   readonly persistPath?: string
   private readonly now: () => number
 
@@ -77,7 +83,9 @@ export class Rotator {
     this.consecForceRotate = opts.consecForceRotate ?? 5
     this.retireThreshold = opts.retireThreshold ?? 3
     this.retireDurationMs = opts.retireDurationMs ?? 24 * 60 * 60 * 1000
-    this.weeklyWarnThreshold = opts.weeklyWarnThreshold ?? 140
+    this.weeklyRequestCap = opts.weeklyRequestCap ?? 668
+    this.weeklyRequestWarnRatio = opts.weeklyRequestWarnRatio ?? 0.77
+    this.weeklyRequestCritRatio = opts.weeklyRequestCritRatio ?? 0.95
     this.persistPath = opts.persistPath
     this.now = opts.now ?? Date.now
 
@@ -99,6 +107,7 @@ export class Rotator {
           failReason: saved.failReason,
           retired: saved.retired,
           weeklyWarn: saved.weeklyWarn,
+          weeklyCritWarn: saved.weeklyCritWarn,
           weeklyCount: saved.weeklyCount ?? 0,
         }
         this.failCount[k] = saved.failCount
@@ -186,18 +195,24 @@ export class Rotator {
     this.save()
   }
 
-  // 回傳 true 代表首次觸發 weeklyWarn（呼叫端應發 toast + appendPrompt）
-  recordSuccess(k: string): boolean {
+  // 回傳 { warned, crited } 對應是否首次跨 warn/crit 比率（呼叫端據此 fire toast/appendPrompt）
+  recordSuccess(k: string): { warned: boolean; crited: boolean } {
     const st = this.state[k]
-    if (!st) return false
+    if (!st) return { warned: false, crited: false }
     st.weeklyCount = (st.weeklyCount ?? 0) + 1
-    if (st.weeklyCount >= this.weeklyWarnThreshold && !st.weeklyWarn) {
+    const ratio = this.weeklyRequestCap > 0 ? st.weeklyCount / this.weeklyRequestCap : 0
+    let warned = false
+    let crited = false
+    if (!st.weeklyWarn && ratio >= this.weeklyRequestWarnRatio) {
       st.weeklyWarn = true
-      this.save()
-      return true
+      warned = true
+    }
+    if (!st.weeklyCritWarn && ratio >= this.weeklyRequestCritRatio) {
+      st.weeklyCritWarn = true
+      crited = true
     }
     this.save()
-    return false
+    return { warned, crited }
   }
 
   revive(k: string): boolean {
@@ -209,6 +224,7 @@ export class Rotator {
       st.consecutive = 0
       st.failReason = undefined
       st.weeklyWarn = false
+      st.weeklyCritWarn = false
       st.weeklyCount = 0
       this.failCount[k] = 0
       this.save()
@@ -248,6 +264,7 @@ export class Rotator {
           retired: st.retired,
           failCount: this.failCount[k] ?? 0,
           weeklyWarn: st.weeklyWarn,
+          weeklyCritWarn: st.weeklyCritWarn,
           weeklyCount: st.weeklyCount ?? 0,
         }
       }
@@ -331,12 +348,14 @@ export default (async ({ client }: any) => {
       wlog("need ≥2 keys, returning empty hooks")
       return {}
     }
-    const weeklyWarnThreshold = parseInt(process.env.OLLAMA_WEEKLY_WARN_THRESHOLD ?? "140", 10)
-    const r = new Rotator({ keys, persistPath: defaultPersistPath(), weeklyWarnThreshold })
+    const weeklyRequestCap = parseInt(process.env.OLLAMA_WEEKLY_REQUEST_CAP ?? "668", 10)
+    const weeklyRequestWarnRatio = parseFloat(process.env.OLLAMA_WEEKLY_REQUEST_WARN_RATIO ?? "0.77")
+    const weeklyRequestCritRatio = parseFloat(process.env.OLLAMA_WEEKLY_REQUEST_CRIT_RATIO ?? "0.95")
+    const r = new Rotator({ keys, persistPath: defaultPersistPath(), weeklyRequestCap, weeklyRequestWarnRatio, weeklyRequestCritRatio })
 
     const originalFetch = globalThis.fetch
     wlog(`original fetch: ${typeof originalFetch}`)
-    globalThis.fetch = async (input: any, init?: any) => {
+    globalThis.fetch = (async (input: any, init?: any) => {
       const urlStr = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url
       if (!urlStr || !urlStr.includes("ollama.com")) {
         return originalFetch(input, init)
@@ -351,14 +370,17 @@ export default (async ({ client }: any) => {
       wlog(`response: ${res.status}`)
 
       if (res.status === 200) {
-        const warned = r.recordSuccess(key)
+        const { warned, crited } = r.recordSuccess(key)
         if (warned) {
           wlog(`weeklyWarn triggered for key=${MASK(key)} count=${r.state[key].weeklyCount}`)
+          const ratio = (r.state[key]?.weeklyCount ?? 0) / r.weeklyRequestCap
           // ponytail: fire-and-forget, toast/appendPrompt failure must not break the response chain
           Promise.resolve().then(async () => {
             try {
-              await client.tui.showToast({ body: { message: `[key-rotator] ${keyId(key)} 本週用量達 ${r.state[key].weeklyCount} 次，建議任務作一個段落`, variant: "warning" } })
-              await client.tui.appendPrompt({ body: { text: "\n\n> [key-rotator 警示] 本 key 本週 API 用量已達警戒線，請盡快將目前任務收尾或切換至輕量任務。" } })
+              await client.tui.showToast({ body: { message: `[key-rotator] ${keyId(key)} 本週用量達 ${Math.round(ratio * 100)}%（${r.state[key].weeklyCount}/${r.weeklyRequestCap} 次），建議任務作一個段落`, variant: "warning" } })
+              if (crited) {
+                await client.tui.appendPrompt({ body: { text: "\n\n> [key-rotator 警示] 本 key 本週 API 用量已達警戒線（" + Math.round(ratio * 100) + "%），請盡快將目前任務收尾或切換至輕量任務。" } })
+              }
             } catch (e: any) { wlog(`weeklyWarn notify failed: ${e?.message}`) }
           })
         }
@@ -382,7 +404,7 @@ export default (async ({ client }: any) => {
       }
 
       return res
-    }
+    }) as typeof fetch
     wlog("fetch patched OK")
 
     return {

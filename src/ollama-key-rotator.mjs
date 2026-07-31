@@ -55,7 +55,9 @@ class Rotator {
   consecForceRotate = 5
   retireThreshold = 3
   retireDurationMs = 24 * 60 * 60 * 1000
-  weeklyWarnThreshold = 140
+  weeklyRequestCap = 668
+  weeklyRequestWarnRatio = 0.77
+  weeklyRequestCritRatio = 0.95
   now = Date.now
   persistPath = ""
 
@@ -87,6 +89,7 @@ class Rotator {
           failReason: saved.failReason,
           retired: saved.retired,
           weeklyWarn: saved.weeklyWarn,
+          weeklyCritWarn: saved.weeklyCritWarn,
           weeklyCount: saved.weeklyCount ?? 0,
         }
         this.failCount[k] = saved.failCount
@@ -176,15 +179,21 @@ class Rotator {
 
   recordSuccess(k) {
     const st = this.state[k]
-    if (!st) return false
+    if (!st) return { warned: false, crited: false }
     st.weeklyCount = (st.weeklyCount ?? 0) + 1
-    if (st.weeklyCount >= this.weeklyWarnThreshold && !st.weeklyWarn) {
+    const ratio = this.weeklyRequestCap > 0 ? st.weeklyCount / this.weeklyRequestCap : 0
+    let warned = false
+    let crited = false
+    if (!st.weeklyWarn && ratio >= this.weeklyRequestWarnRatio) {
       st.weeklyWarn = true
-      this.save()
-      return true
+      warned = true
+    }
+    if (!st.weeklyCritWarn && ratio >= this.weeklyRequestCritRatio) {
+      st.weeklyCritWarn = true
+      crited = true
     }
     this.save()
-    return false
+    return { warned, crited }
   }
 
   revive(k) {
@@ -196,6 +205,7 @@ class Rotator {
       st.consecutive = 0
       st.failReason = undefined
       st.weeklyWarn = false
+      st.weeklyCritWarn = false
       st.weeklyCount = 0
       this.failCount[k] = 0
       this.save()
@@ -235,6 +245,7 @@ class Rotator {
           retired: st.retired,
           failCount: this.failCount[k] ?? 0,
           weeklyWarn: st.weeklyWarn,
+          weeklyCritWarn: st.weeklyCritWarn,
           weeklyCount: st.weeklyCount ?? 0,
         }
       }
@@ -281,8 +292,16 @@ export default async ({ client }) => {
       wlog("need >=2 keys, returning empty hooks")
       return {}
     }
-    const weeklyWarnThreshold = parseInt(process.env.OLLAMA_WEEKLY_WARN_THRESHOLD ?? "140", 10)
-    const r = new Rotator({ keys, persistPath: defaultPersistPath(), weeklyWarnThreshold })
+    const weeklyRequestCap = parseInt(process.env.OLLAMA_WEEKLY_REQUEST_CAP ?? "668", 10)
+    const weeklyRequestWarnRatio = parseFloat(process.env.OLLAMA_WEEKLY_REQUEST_WARN_RATIO ?? "0.77")
+    const weeklyRequestCritRatio = parseFloat(process.env.OLLAMA_WEEKLY_REQUEST_CRIT_RATIO ?? "0.95")
+    const r = new Rotator({
+      keys,
+      persistPath: defaultPersistPath(),
+      weeklyRequestCap,
+      weeklyRequestWarnRatio,
+      weeklyRequestCritRatio,
+    })
 
     const originalFetch = globalThis.fetch
     wlog("original fetch: " + typeof originalFetch)
@@ -303,14 +322,17 @@ export default async ({ client }) => {
       wlog("response: " + res.status)
 
       if (res.status === 200) {
-        const warned = r.recordSuccess(key)
+        const { warned, crited } = r.recordSuccess(key)
         if (warned) {
           wlog("weeklyWarn triggered for key=" + key.slice(-4) + " count=" + r.state[key].weeklyCount)
+          const ratio = r.state[key].weeklyCount / r.weeklyRequestCap
           // ponytail: fire-and-forget，toast/appendPrompt 失敗不能中斷 response 鏈
           Promise.resolve().then(async () => {
             try {
-              await client.tui.showToast({ body: { message: "[key-rotator] " + key.slice(-8) + "(" + key.length + ") 本週用量達 " + r.state[key].weeklyCount + " 次，建議任務作一個段落", variant: "warning" } })
-              await client.tui.appendPrompt({ body: { text: "\n\n> [key-rotator 警示] 本 key 本週 API 用量已達警戒線，請盡快將目前任務收尾或切換至輕量任務。" } })
+              await client.tui.showToast({ body: { message: "[key-rotator] " + key.slice(-8) + "(" + key.length + ") 本週用量達 " + Math.round(ratio * 100) + "%（" + r.state[key].weeklyCount + "/" + r.weeklyRequestCap + " 次），建議任務作一個段落", variant: "warning" } })
+              if (crited) {
+                await client.tui.appendPrompt({ body: { text: "\n\n> [key-rotator 警示] 本 key 本週 API 用量已達警戒線（" + Math.round(ratio * 100) + "%），請盡快將目前任務收尾或切換至輕量任務。" } })
+              }
             } catch (e) { wlog("weeklyWarn notify failed: " + (e?.message ?? e)) }
           })
         }

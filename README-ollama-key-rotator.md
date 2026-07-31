@@ -1,11 +1,11 @@
 ---
 name:          "README-ollama-key-rotator.md"
-description:   "opencode plugin: rotate multiple Ollama Cloud API keys with human-like cadence and adaptive backoff"
+description:   "opencode plugin: rotate multiple Ollama Cloud API keys with human-like cadence and adaptive backoff; model-budget monitor for token usage"
 created_date:  "2026/07/01 03:50:00"
-modified_date: "2026/07/01 03:50:00"
-project_version: "1.0.0"
-document_version: "1.0.0"
-agent_sign: ['human/mimas', 'opencode/minimax-m3']
+modified_date: "2026/07/31 11:30:00"
+project_version: "0.5.0-dev"
+document_version: "1.1.0"
+agent_sign: ['human/mimas', 'opencode/minimax-m3', 'opencode/deepseek-v4-flash-free']
 ---
 
 # ollama-key-rotator
@@ -156,16 +156,20 @@ These are not implemented yet. Add only when the use case actually appears:
 ```
 ollama-key-rotator/
 ├── src/
-│   └── ollama-key-rotator.ts   # the plugin (Rotator class + opencode hooks)
+│   ├── ollama-key-rotator.{ts,mjs}   # multi-key rotation plugin
+│   └── ollama-model-budget-monitor.{ts,mjs}  # token-usage budget monitor
 ├── tests/
-│   └── pick.test.ts            # bun test: pick() / markBad() / use()
+│   ├── pick.test.ts                  # bun test: pick() / markBad() / use()
+│   └── budget-monitor.test.ts        # bun test: tracker + pure functions
 ├── package.json
 ├── tsconfig.json
 └── README-ollama-key-rotator.md
 ```
 
-`~/.config/opencode/plugins/ollama-key-rotator.ts` is a symlink to
-`src/ollama-key-rotator.ts`.
+`~/.config/opencode/plugins/ollama-key-rotator.mjs` is a symlink to
+`src/ollama-key-rotator.mjs`, and
+`~/.config/opencode/plugins/ollama-model-budget-monitor.mjs` is a symlink to
+`src/ollama-model-budget-monitor.mjs`.
 
 ## License
 

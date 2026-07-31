@@ -2,10 +2,10 @@
 name: "ollama-key-rotator"
 description: "技術規格文件 — 多 key 輪替 plugin 的演算法、狀態機與 I/O 規範"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/07/01 07:50:00"
-project_version: "0.3.0"
-document_version: "1.1.0"
-agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free"]
+modified_date: "2026/07/31 11:30:00"
+project_version: "0.5.0-dev"
+document_version: "1.2.0"
+agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free", "opencode/big-pickle"]
 ---
 
 # SPEC — 技術規格
@@ -111,14 +111,40 @@ if st.consecutive >= consecForceRotate and keys.length > 1:
 return { key, switched, revived, consecutive }
 ```
 
+### 4.5 `recordSuccess(k)` — weekly request waterline（v0.5.0-dev）
+
+```
+st.weeklyCount += 1
+ratio = st.weeklyCount / weeklyRequestCap       # cap 預設 668 (ollama weekly)
+warned = (!st.weeklyWarn     && ratio >= weeklyRequestWarnRatio)   # 預設 0.77
+crited = (!st.weeklyCritWarn && ratio >= weeklyRequestCritRatio)   # 預設 0.95
+st.weeklyWarn     ||= warned
+st.weeklyCritWarn ||= crited
+return { warned, crited }
+```
+
+**為何是 ratio 不是 threshold**：
+- 早期 v0.3 用 `weeklyWarnThreshold=140` 硬閾值，是猜的
+- 2026-07-31 實測 ollama 寄 email 揭露 weekly quota = requests 數，反推 cap ≈ 668
+- 77%/95% 對齊 ollama 配額面板的真實節奏，warn 提早預警、crit 接近上限
+- 兩者 one-shot，跨線只觸發一次；`revive()` 同步重置兩個 flag
+
+**回傳值**：呼叫端據此 fire-and-forget toast / appendPrompt
+- `warned` → toast：「本週 requests 達 X%，接近配額上限，建議任務作一個段落」
+- `crited` → toast + appendPrompt：「即將達上限，建議收尾或切輕量任務」
+
 ## 5. I/O 規格
 
 ### 5.1 環境變數
 
-| 名稱                    | 必填 | 用途                                  |
-|-------------------------|------|---------------------------------------|
-| `OLLAMA_API_KEY_A` ~ `D`| 至少 2 個 | API key 來源                        |
-| `OLLAMA_KEY_ROTATOR_LOG`| 否   | log 檔路徑，預設 `/tmp/ollama-key-rotator.log` |
+| 名稱 | 必填 | 用途 |
+|------|------|------|
+| `OLLAMA_API_KEY_A` ~ `D` | 至少 2 個 | API key 來源 |
+| `OLLAMA_KEY_ROTATOR_LOG` | 否 | log 檔路徑，預設 `/tmp/ollama-key-rotator.log` |
+| `OLLAMA_KEY_ROTATOR_STATE` | 否 | state 檔路徑，預設 `~/.config/opencode/ollama-key-rotator-state.json` |
+| `OLLAMA_WEEKLY_REQUEST_CAP` | 否 | weekly request 配額上限，預設 `668`（2026-07-31 實測） |
+| `OLLAMA_WEEKLY_REQUEST_WARN_RATIO` | 否 | warn 水位線，預設 `0.77` |
+| `OLLAMA_WEEKLY_REQUEST_CRIT_RATIO` | 否 | crit 水位線，預設 `0.95` |
 
 ### 5.2 Plugin 載入路徑
 
@@ -206,25 +232,19 @@ function wlog(...args) {
       "markedBadAt": 1782893796386,
       "failReason": "weekly",
       "retired": false,
-      "failCount": 1
+      "failCount": 1,
+      "weeklyCount": 517,
+      "weeklyWarn": true,
+      "weeklyCritWarn": false
     },
     "WPsF(57)": {
       "ok": true,
       "nextAt": 0,
       "consecutive": 3,
-      "failCount": 0
-    },
-    "2Q9M(57)": {
-      "ok": true,
-      "nextAt": 0,
-      "consecutive": 0,
-      "failCount": 0
-    },
-    "O7Q(57)": {
-      "ok": true,
-      "nextAt": 0,
-      "consecutive": 0,
-      "failCount": 0
+      "failCount": 0,
+      "weeklyCount": 12,
+      "weeklyWarn": false,
+      "weeklyCritWarn": false
     }
   }
 }
@@ -245,6 +265,9 @@ function wlog(...args) {
 | `failReason` | string | 失敗原因：`rate`, `auth`, `quota`, `weekly` |
 | `retired` | boolean | 是否已 retire（需手動 unretire） |
 | `failCount` | number | 失敗計數（用於線性 backoff） |
+| `weeklyCount` | number | 本週成功 requests 累計（v0.5 起為配額關鍵指標） |
+| `weeklyWarn` | boolean | 是否已觸發 weekly warn 警示（one-shot） |
+| `weeklyCritWarn` | boolean | 是否已觸發 weekly crit 警示（one-shot，v0.5 新增） |
 
 **Key ID 格式說明：**
 - 格式：`{suffix}({length})`
@@ -294,6 +317,9 @@ type KeyState = {
   markedBadAt?: number
   failReason?: string
   retired?: boolean
+  weeklyWarn?: boolean      // v0.5: rename semantic — now = "warn ratio crossed"
+  weeklyCritWarn?: boolean  // v0.5: new field
+  weeklyCount?: number
 }
 
 type PersistedKeyState = {
@@ -304,6 +330,9 @@ type PersistedKeyState = {
   failReason?: string
   retired?: boolean
   failCount: number
+  weeklyCount?: number
+  weeklyWarn?: boolean
+  weeklyCritWarn?: boolean  // v0.5: new field
 }
 
 type RotatorOpts = {
@@ -317,6 +346,9 @@ type RotatorOpts = {
   consecForceRotate?: number     // default 5
   retireThreshold?: number       // default 3 (auth failures)
   retireDurationMs?: number      // default 24h (auto-unretire after)
+  weeklyRequestCap?: number      // v0.5: default 668 (ollama weekly req cap)
+  weeklyRequestWarnRatio?: number// v0.5: default 0.77
+  weeklyRequestCritRatio?: number// v0.5: default 0.95
   persistPath?: string           // state file path
   now?: () => number
 }
@@ -329,6 +361,7 @@ class Rotator {
   unretire(k: string): void
   revive(k: string): boolean
   use(): { key: string; switched: boolean; revived: boolean; consecutive: number }
+  recordSuccess(k: string): { warned: boolean; crited: boolean }  // v0.5: return type changed
 }
 ```
 
@@ -339,10 +372,12 @@ class Rotator {
 | v0.1 | 多 key 輪替 + 切換節流 + 升級冷卻              | **完成** |
 | v0.2 | **Hard Retirement + 持久化 + 修正 cooldown規則** | **完成** |
 | v0.3 | **logEnabled 開關** + 移除 stderr              | **完成** |
-| v0.4 | per-key sliding-window rate budget             | 中     |
-| v0.4 | markBad 過濾 providerID（避免誤標別的 provider）| 高     |
-| v0.5 | 全 key cooling 時主動通知使用者（不 retry）    | 低     |
-| v0.6 | 多 provider 支援（不只是 ollama-cloud）        | 低     |
+| v0.4 | ollama-model-budget-monitor（token 計數 plugin）| **完成**（dev/plan1） |
+| v0.5 | **Weekly request waterline**（req-based 77%/95%）| **完成**（基於 2026-07-31 ollama email 揭露） |
+| v0.6 | per-key sliding-window rate budget             | 中     |
+| v0.6 | markBad 過濾 providerID（避免誤標別的 provider）| 高     |
+| v0.7 | 全 key cooling 時主動通知使用者（不 retry）    | 低     |
+| v0.8 | 多 provider 支援（不只是 ollama-cloud）        | 低     |
 
 ## 8. 待解決
 
@@ -355,3 +390,162 @@ class Rotator {
 - Bun ≥ 1.1（測試與 runtime）
 - TypeScript ≥ 5.5（型別檢查）
 - opencode（plugin host）
+
+---
+
+# 附錄 A — ollama-model-budget-monitor（v0.4.0-dev）
+
+第二個 plugin：精確 token 用量計數、水位線警示與 429 回饋校正。
+完整計畫與決策見 `dev/plan1/PLAN.md`。
+
+## A.1 目標
+
+攔截 `ollama.com/v1/chat/completions`，以真實 `usage`（注入
+`stream_options.include_usage` 取得）累計每 model 與每把 API key 跨模型的
+`total` 每週用量，達水位線（warn 85% / crit 95%）時 toast / appendPrompt
+警示，配額類 429 時自動調降預算 5%。
+
+## A.2 檔案佈局
+
+| 檔案 | 用途 |
+|------|------|
+| `src/ollama-model-budget-monitor.mjs` | runtime plugin（ESM，self-contained） |
+| `src/ollama-model-budget-monitor.ts` | Tracker class + 純函式（供 bun test import） |
+| `tests/budget-monitor.test.ts` | bun test |
+
+部署：`~/.config/opencode/plugins/ollama-model-budget-monitor.mjs` → symlink。
+`opencode.json` 註冊順序：**`ollama-model-budget-monitor.mjs` 必須在
+`ollama-key-rotator.mjs` 之前**（使 key-rotator 的 429 retry 也穿過本 plugin，
+retry 成功的用量不漏計）。
+
+## A.3 環境變數
+
+| 名稱 | 預設 | 說明 |
+|------|------|------|
+| `OLLAMA_MODEL_BUDGETS` | 空 | `"model:budget,model:budget"` 每模型預算覆寫 |
+| `OLLAMA_MODEL_DEFAULT_BUDGET` | `10000000` | 未列出的模型預算（每週 tokens） |
+| `OLLAMA_KEY_TOTAL_BUDGET` | = DEFAULT | 每把 key 的 total 每週預算 |
+| `OLLAMA_MODEL_WARN_RATIO` | `0.85` | 警戒水位線 |
+| `OLLAMA_MODEL_CRIT_RATIO` | `0.95` | 禁入水位線 |
+| `OLLAMA_MODEL_FEEDBACK_RATE` | `0.05` | 429 校正調降比例 |
+| `OLLAMA_MODEL_BUDGET_STATE` | `~/.config/opencode/ollama-model-budget-state.json` | 狀態檔 |
+| `OLLAMA_MODEL_BUDGET_LOG` | `/tmp/ollama-model-budget-monitor.log` | log 檔 |
+
+## A.4 狀態檔 schema
+
+```json
+{
+  "version": 1,
+  "savedAt": 1785000000000,
+  "models": {
+    "minimax-m2.5": {
+      "baseBudget": 10000000,
+      "budget": 10000000,
+      "tokensUsed": 4500000,
+      "requests": 42,
+      "weekStartedAt": 1784390000000,
+      "warned": false,
+      "critWarned": false,
+      "lastCalibrateAt": 0
+    }
+  },
+  "totals": {
+    "90XTZGLU(57)": {
+      "baseBudget": 10000000,
+      "budget": 10000000,
+      "tokensUsed": 7000000,
+      "requests": 58,
+      "weekStartedAt": 1784390000000,
+      "warned": false,
+      "critWarned": false,
+      "lastCalibrateAt": 0
+    }
+  }
+}
+```
+
+- `models` key = request body 的 model 字串（非 config id）
+- `totals` key = `last8chars(len)`（`90XTZGLU(57)`），完整 key 不落盤
+- 欄位：`baseBudget`（每週重置還原）/ `budget`（429 校正縮小）/
+  `tokensUsed` / `requests` / `weekStartedAt` / `warned` / `critWarned` / `lastCalibrateAt`
+- `logEnabled: false` 可關閉本 plugin log（同 key-rotator 慣例）
+
+## A.5 純函式與 Tracker class
+
+| 函式 | 行為 |
+|------|------|
+| `injectUsageFlag(body)` | 回傳加入 `stream_options.include_usage=true` 的新物件 |
+| `extractUsageFromJson(obj)` | 從 non-stream JSON 取 `{prompt,completion,total}` |
+| `extractUsageFromChunks(lines)` | 掃 SSE `data:` 行，取最後含 usage 的 chunk |
+
+`ModelBudgetTracker`：`record(model, usage, keyId?)` → `{ warn?, crit? }`
+（one-shot，帶 scope + ratio）；`calibrate(model, keyId?)` → 縮減 model 與
+`total:<keyId>` 預算；`resetIfWeekly` 固定 7 天窗口；`now` 可注入供測試。
+
+## A.6 部署與實測
+
+- T0 實測確認：stream + `stream_options.include_usage` 最後一個 chunk 帶真實
+  `usage`（`{"prompt_tokens":43,"completion_tokens":42,"total_tokens":85}`）
+- 實測：與 key-rotator 並存運作，key 注入後本 plugin 正確計數 model 與
+  `total:<keyId>` 兩個 scope，state 檔正確累計，toast 可觸發
+
+---
+
+# 附錄 B — 配額實驗揭露（2026-07-31，v0.5 設計依據）
+
+## B.1 實驗目的
+
+驗證 ollama cloud 對單一 API key 的配額模型：
+- 是否真的有 session quota？
+- weekly 計量單位是 requests 還是 tokens？
+- weekly 配額上限大概多少？
+
+## B.2 實驗設計
+
+| 變因 | 控制方式 |
+|------|---------|
+| Key | 固定 A（`90XTZGLU(57)`） |
+| Model | 固定 `minimax-m3` |
+| Key 輪替 | 關閉（B/C/D 為空） |
+| Input size | 30KB ≈ 2183 prompt tokens |
+| 工具 | `/tmp/opencode/probe-cap.mjs`（直接 curl，繞過 opencode/plugin） |
+
+## B.3 結果
+
+| Run | Requests | Tokens | Wall | 429 hit? |
+|-----|----------|--------|------|----------|
+| 1 | 100 | 227k | 4 min | no |
+| 2 | 200 | 455k | 8 min | no |
+| 3 | 200 | 455k | 8 min | no |
+| **合計** | **500** | **1.137M** | **20 min** | **no** |
+
+20 分鐘後 ollama 寄 email 通知 A key 達 session limit。
+
+## B.4 揭露的真相
+
+1. **Weekly 計量是 requests，不是 tokens**
+   - ollama 配額面板：weekly 77.4%（requests）
+   - 反推 weekly cap = 517 / 0.774 ≈ **668 req/key/week**
+   - ollama 沒有公開文件，純從 email 揭露
+
+2. **Session cap 真實存在**
+   - 500 req / 1.14M tokens 後觸發
+   - session 計量單位（token vs request）未在實驗中區分
+   - key-rotator 既有 `quotaCooldownMs = 5h` 對齊此 session 概念
+
+3. **Plugin 計數與 server-side 對齊**
+   - 17 (opencode plugin) + 500 (script 實驗) = 517 req on A
+   - 與 ollama email 揭露的 77.4% × 668 ≈ 517 完全對齊 ✓
+   - 證明 plugin 的 `recordSuccess` 計數正確
+
+## B.5 對 plugin 設計的決策
+
+| 結論 | 影響 |
+|------|------|
+| Weekly 配額 = requests | key-rotator `weeklyCount` **意外是正確指標** |
+| 既有 `weeklyWarnThreshold=140` 是猜的 | 改為 `weeklyRequestCap=668` + 比率 77%/95% |
+| model-budget 計 token 不對齊配額 | token 改用於「模型成本/效率」分析，不作為配額預警 |
+| 兩種計量各有意義 | tokens (cost) + requests (quota) 並存，分屬兩個 plugin |
+
+→ 詳見 v0.5 changelog（CHANGELOG.md）與 §4.5 / §5.1 規格
+

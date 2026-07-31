@@ -2,13 +2,66 @@
 name: "ollama-key-rotator"
 description: "版本變更記錄"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/07/01 08:45:00"
-project_version: "0.3.0"
+modified_date: "2026/07/31 11:30:00"
+project_version: "0.5.0-dev"
 document_version: "1.0.0"
-agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free"]
+agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free", "opencode/big-pickle"]
 ---
 
 # CHANGELOG
+
+## [0.5.0-dev] — 2026-07-31
+
+### Added
+
+- **Weekly request waterline**（key-rotator）
+  - 從 `weeklyWarnThreshold` 硬閾值改為「`weeklyCount / weeklyRequestCap` 比率」雙層警示
+  - 新 env vars：`OLLAMA_WEEKLY_REQUEST_CAP`（預設 668）、`OLLAMA_WEEKLY_REQUEST_WARN_RATIO`（預設 0.77）、`OLLAMA_WEEKLY_REQUEST_CRIT_RATIO`（預設 0.95）
+  - 行為：跨線 one-shot 警示，crit 額外 appendPrompt
+  - 原因：ollama 官方 email 揭露 weekly quota 是 **requests 數計量**（非 tokens），原 140 硬閾值是猜的；77%/95% 對齊實際配額節奏
+
+- **兩種計量並存**：tokens（model-budget 計）＋ requests（key-rotator 計）
+  - tokens：用於「模型成本/效率」分析，識別 token-hungry vs token-efficient 模型
+  - requests：用於 ollama weekly quota 判斷
+  - 兩者獨立寫入各自 state 檔，輪換決策可同時參考
+
+### Verified（實驗揭露）
+
+- 2026-07-31 直接 curl 實測 A key（`90XTZGLU(57)`）撞 ollama 配額
+- 500 req / 1.14M tokens / 20 min 後 ollama email 通知 session limit
+- ollama 配額面板顯示 weekly 77.4%（requests）→ 反推 weekly cap ≈ 668 req/key
+- 確認 ollama weekly 是 **request count**，非 token count
+- plugin state 與 server-side 計數對齊（517 req ≈ 77.4% × 668）
+
+### Changed
+
+- `Rotator.recordSuccess(k)` 回傳型別 `boolean` → `{ warned, crited }`
+- `KeyState` / `PersistedKeyState` 新增 `weeklyCritWarn?: boolean`
+- 既有 `weeklyWarnThreshold` 移除（測試同步更新為新比率寫法）
+- `revive()` 同步重置 `weeklyCritWarn`
+
+## [0.4.0-dev] — 2026-07-31
+
+### Added
+
+- **模型用量計數與水位線警示 plugin**（`src/ollama-model-budget-monitor.{mjs,ts}`）
+  - 攔截 `ollama.com/v1/chat/completions`，注入 `stream_options.include_usage` 取真實 token 用量
+  - 每 model 獨立累計 **＋ 每把 API key 跨模型 `total` 總累計**（key 以遮罩 `last8(len)` 識別）
+  - 水位線警示：warn ≥85% toast、crit ≥95% toast + appendPrompt（one-shot）
+  - 配額類 429 自動校正：該 model 與該 key 的 `total` 預算調降 5%
+  - 固定 7 天窗口每週重置（對齊 Ollama weekly limit）
+  - 狀態持久化：`~/.config/opencode/ollama-model-budget-state.json`（原子寫入）
+  - 詳細規格見 `dev/plan1/PLAN.md`
+
+### Changed
+
+- `tsconfig.json` 新增 `allowImportingTsExtensions`（`.ts` 直接 import 的既有慣例）
+- `ollama-key-rotator.ts` 的 `globalThis.fetch` 指派加 `as typeof fetch` cast（bun-types 新增 `fetch.preconnect` 命名空間）
+
+### Fixed
+
+- **token 計數對 minimax-m3 為 0**：ollama 的 `minimax-m3` 在 `stream_options.include_usage` 下，`total_tokens` 回傳 `0`（`prompt_tokens` 也是 0，僅 `completion_tokens` 正確）。原本用 `??` fallback，0 不是 nullish 不觸發；改為 `||` 後正確 fallback 到 `prompt+completion`
+- **double-init 造成 state 競態**：opencode 載入 plugin 模組兩次（同檔），兩次 `let initialized = false` 各自跑，產生兩個 tracker 與雙層 fetch patch 互相 race-write state file。改用 `globalThis.__ollamaModelBudgetMonitor` 跨 instance 單例，第二次載入直接跳過 init 與 patch
 
 ## [0.3.0] — 2026-07-02
 

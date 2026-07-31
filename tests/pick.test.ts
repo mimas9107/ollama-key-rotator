@@ -138,7 +138,7 @@ describe("retire()", () => {
   })
 })
 
-describe("weeklyWarn", () => {
+describe("weeklyRequest", () => {
   test("recordSuccess increments weeklyCount", () => {
     const r = make(t0)
     r.recordSuccess(KEYS[0])
@@ -146,47 +146,48 @@ describe("weeklyWarn", () => {
     expect(r.state[KEYS[0]].weeklyCount).toBe(2)
   })
 
-  test("returns false before threshold", () => {
-    const r = new Rotator({ keys: KEYS, now: () => t0, weeklyWarnThreshold: 3 })
-    expect(r.recordSuccess(KEYS[0])).toBe(false)
-    expect(r.recordSuccess(KEYS[0])).toBe(false)
+  test("returns {warned:false,crited:false} below warn ratio", () => {
+    const r = new Rotator({ keys: KEYS, now: () => t0, weeklyRequestCap: 10, weeklyRequestWarnRatio: 0.5, weeklyRequestCritRatio: 0.9 })
+    expect(r.recordSuccess(KEYS[0])).toEqual({ warned: false, crited: false })
+    expect(r.recordSuccess(KEYS[0])).toEqual({ warned: false, crited: false })
     expect(r.state[KEYS[0]].weeklyWarn).toBeFalsy()
   })
 
-  test("returns true and sets weeklyWarn exactly at threshold", () => {
-    const r = new Rotator({ keys: KEYS, now: () => t0, weeklyWarnThreshold: 3 })
-    r.recordSuccess(KEYS[0])
-    r.recordSuccess(KEYS[0])
-    const warned = r.recordSuccess(KEYS[0])
-    expect(warned).toBe(true)
+  test("returns warned once exactly at warn ratio", () => {
+    const r = new Rotator({ keys: KEYS, now: () => t0, weeklyRequestCap: 10, weeklyRequestWarnRatio: 0.5, weeklyRequestCritRatio: 0.9 })
+    let res: { warned: boolean; crited: boolean } | undefined
+    for (let i = 0; i < 5; i++) res = r.recordSuccess(KEYS[0])
+    expect(res!.warned).toBe(true)
+    expect(res!.crited).toBe(false)
     expect(r.state[KEYS[0]].weeklyWarn).toBe(true)
   })
 
-  test("returns false on subsequent calls after warn (one-shot)", () => {
-    const r = new Rotator({ keys: KEYS, now: () => t0, weeklyWarnThreshold: 2 })
-    r.recordSuccess(KEYS[0])
-    expect(r.recordSuccess(KEYS[0])).toBe(true)
-    expect(r.recordSuccess(KEYS[0])).toBe(false)
-    expect(r.recordSuccess(KEYS[0])).toBe(false)
+  test("returns crited at crit ratio and stays one-shot", () => {
+    const r = new Rotator({ keys: KEYS, now: () => t0, weeklyRequestCap: 10, weeklyRequestWarnRatio: 0.5, weeklyRequestCritRatio: 0.9 })
+    let res: { warned: boolean; crited: boolean } | undefined
+    for (let i = 0; i < 9; i++) res = r.recordSuccess(KEYS[0])
+    expect(res!.warned).toBe(false)
+    expect(res!.crited).toBe(true)
+    expect(r.recordSuccess(KEYS[0])).toEqual({ warned: false, crited: false })
+    expect(r.state[KEYS[0]].weeklyCritWarn).toBe(true)
   })
 
-  test("weeklyWarn and weeklyCount reset on revive", () => {
-    const r = new Rotator({ keys: KEYS, now: () => t0, weeklyWarnThreshold: 2 })
-    r.recordSuccess(KEYS[0])
-    r.recordSuccess(KEYS[0])
-    expect(r.state[KEYS[0]].weeklyWarn).toBe(true)
+  test("weekly flags and weeklyCount reset on revive", () => {
+    const r = new Rotator({ keys: KEYS, now: () => t0, weeklyRequestCap: 10, weeklyRequestWarnRatio: 0.5, weeklyRequestCritRatio: 0.9 })
+    for (let i = 0; i < 10; i++) r.recordSuccess(KEYS[0])
+    expect(r.state[KEYS[0]].weeklyCritWarn).toBe(true)
     r.markBad(KEYS[0], "weekly")
     r.state[KEYS[0]].nextAt = t0 - 1
     r.revive(KEYS[0])
     expect(r.state[KEYS[0]].weeklyWarn).toBe(false)
+    expect(r.state[KEYS[0]].weeklyCritWarn).toBe(false)
     expect(r.state[KEYS[0]].weeklyCount).toBe(0)
   })
 
-  test("weeklyWarn is per-key, does not bleed to other keys", () => {
-    const r = new Rotator({ keys: KEYS, now: () => t0, weeklyWarnThreshold: 2 })
-    r.recordSuccess(KEYS[0])
-    r.recordSuccess(KEYS[0])
-    expect(r.state[KEYS[0]].weeklyWarn).toBe(true)
+  test("weekly flags are per-key, do not bleed to other keys", () => {
+    const r = new Rotator({ keys: KEYS, now: () => t0, weeklyRequestCap: 10, weeklyRequestWarnRatio: 0.5, weeklyRequestCritRatio: 0.9 })
+    for (let i = 0; i < 10; i++) r.recordSuccess(KEYS[0])
+    expect(r.state[KEYS[0]].weeklyCritWarn).toBe(true)
     expect(r.state[KEYS[1]].weeklyWarn).toBeFalsy()
     expect(r.state[KEYS[2]].weeklyWarn).toBeFalsy()
   })

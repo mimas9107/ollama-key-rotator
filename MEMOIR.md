@@ -2,10 +2,10 @@
 name: "ollama-key-rotator"
 description: "開發脈絡與決策記錄"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/07/01 08:30:00"
-project_version: "0.3.0"
+modified_date: "2026/07/31 11:30:00"
+project_version: "0.5.0-dev"
 document_version: "1.0.0"
-agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free"]
+agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free", "opencode/big-pickle"]
 ---
 
 # MEMOIR — 開發脈絡與決策記錄
@@ -259,3 +259,78 @@ A: Sticky 太長的缺點：
 - 切换太频繁，可能触发 Ollama 的 bot 检测
 
 20s 是合理的默认值。
+
+## 2026-07-31 — model-budget-monitor prototype（v0.4.0-dev）
+
+### 起因
+
+key-rotator 是失敗驅動（硬著陸）：收到 429 才換 key。`weeklyCount` 只計成功次數，
+無法預測配額何時耗盡。dev/plan1 決定做 soft-landing：精確 token 計數 + 水位線預警。
+
+### 決策
+
+| 決策點 | 選擇 |
+|--------|------|
+| 切換範圍 | 只計數與警示，不自動切換 model/key |
+| Token 計數 | 注入 `stream_options.include_usage` + tee 串流取真實 usage |
+| 配額基數 | env 可調 + 429 回饋自動校正（-5%） |
+| 實作位置 | 新 plugin，同 repo 獨立檔案 |
+| patch 順序 | model-budget 在 key-rotator **內層**（retry 也計數） |
+
+### 驗證
+
+- T0 實測：stream 最後一個 chunk 帶真實 usage ✓
+- 實測：與 key-rotator 並存，key 注入後 model 與 `total:<keyId>` 都正確計數 ✓
+- 水位線 toast 可觸發（調低 WARN_RATIO 實測）✓
+- 每 key 的 total 配額是 Ollama weekly limit 的第一準據，per-key total scope 是關鍵設計
+
+## 2026-07-31 — 配額實驗揭露：weekly 是 requests 不是 tokens
+
+### 起因
+
+model-budget prototype 完後，想驗證 plugin 計數與 ollama 實際配額是否對齊。
+設計了直接 curl 撞 cap 的實驗（`/tmp/opencode/probe-cap.mjs`）。
+
+### 實驗結果
+
+- A key 撞 500 req / 1.14M tokens / 20 min
+- ollama 寄 email 揭露 weekly 77.4% 是 **requests** 計量
+- 反推 weekly cap ≈ 668 req/key/week
+- plugin state 與 server-side 計數完全對齊（17+500=517 req）
+
+### 重大決策
+
+| 發現 | 決策 |
+|------|------|
+| Weekly 計量是 requests 不是 tokens | 原本 v0.3 用 `weeklyWarnThreshold=140` 硬閾值是錯的 |
+| 668 是真實配額節奏 | 改用比率：`weeklyRequestCap=668` + warn 77% + crit 95% |
+| model-budget 的 token 數不是配額指標 | token 改用於「成本視角」（模型效率比較），不作為配額預警 |
+| 兩種計量各有意義 | tokens（model-budget 計）+ requests（key-rotator 計）並存 |
+
+### 為何兩種都要
+
+某些模型（heavy）: 5000 tokens/req，668 req = 3.3M tokens
+某些模型（light）: 100 tokens/req，668 req = 67k tokens
+
+兩者都「用完 668 req」，但總成本差 50x。**token 視角讓使用者判斷要不要切換到
+更省的模型**（不是為了配額，是為了「在配額內做更多有意義的事」）。
+
+requests 視角（key-rotator）= 配額距離的真相。
+tokens 視角（model-budget）= 模型效率的真相。
+
+兩個 state 檔各寫各的，輪換決策可同時參考 → 更平滑。
+
+## 2026-07-31 — model-budget-monitor prototype（v0.4.0-dev）
+
+### 起因
+
+key-rotator 是失敗驅動（硬著陸）：收到 429 才換 key。`weeklyCount` 只計成功次數，
+無法預測配額何時耗盡。dev/plan1 決定做 soft-landing：精確 token 計數 + 水位線預警。
+
+### 決策
+
+| 決策點 | 選擇 |
+|--------|------|
+| 切換範圍 | 只計數與警示，不自動切換 model/key |
+| Token 計數 | 注入 `stream_options.include_usage` + tee 串流取真實 usage |
+| 配額基數 | env 可調 + 429 回饋自動校正（-5
