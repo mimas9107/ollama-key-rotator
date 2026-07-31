@@ -3,7 +3,7 @@ name: "ollama-key-rotator"
 description: "開發脈絡與決策記錄"
 created_date: "2026/07/01 03:50:00"
 modified_date: "2026/07/31 11:30:00"
-project_version: "0.5.0-dev"
+project_version: "0.5.0"
 document_version: "1.0.0"
 agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free", "opencode/big-pickle"]
 ---
