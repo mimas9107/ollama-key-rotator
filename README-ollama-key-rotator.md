@@ -2,15 +2,15 @@
 name:          "README-ollama-key-rotator.md"
 description:   "opencode plugin: rotate multiple Ollama Cloud API keys with human-like cadence and adaptive backoff; model-budget monitor for token usage"
 created_date:  "2026/07/01 03:50:00"
-modified_date: "2026/07/31 11:30:00"
-project_version: "0.5.0"
-document_version: "1.1.0"
+modified_date: "2026/08/14 15:30:00"
+project_version: "0.5.1"
+document_version: "1.1.1"
 agent_sign: ['human/mimas', 'opencode/minimax-m3', 'opencode/deepseek-v4-flash-free']
 ---
 
 # ollama-key-rotator
 
-opencode plugin that rotates up to 4 Ollama Cloud API keys with a human-like
+opencode plugin that rotates multiple Ollama Cloud API keys with a human-like
 cadence and an adaptive backoff. Built as a starter for a small multi-key
 development project.
 
@@ -33,17 +33,18 @@ This plugin does three things to stay under that radar:
 ## Requirements
 
 - opencode with plugin loader (Bun runtime).
-- 2 to 4 Ollama Cloud API keys.
+- 2+ Ollama Cloud API keys.
 
 ## Setup
 
-Export the keys in your shell (or `.env` that opencode sources):
+Export the keys in your shell (or `.env` that opencode sources). Any
+`OLLAMA_API_KEY_*` suffix works — all are collected dynamically (A~D only was
+hardcoded before v0.5.1):
 
 ```bash
 export OLLAMA_API_KEY_A="..."
 export OLLAMA_API_KEY_B="..."
-export OLLAMA_API_KEY_C="..."   # optional
-export OLLAMA_API_KEY_D="..."   # optional
+export OLLAMA_API_KEY_E="..."   # arbitrary suffix ok
 ```
 
 The plugin source lives in this repo at `src/ollama-key-rotator.ts`. opencode

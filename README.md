@@ -2,15 +2,15 @@
 name: "ollama-key-rotator"
 description: "opencode plugin: rotate multiple Ollama Cloud API keys with human-like cadence and adaptive backoff"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/07/31 11:30:00"
-project_version: "0.5.0"
-document_version: "1.1.0"
+modified_date: "2026/08/14 15:30:00"
+project_version: "0.5.1"
+document_version: "1.1.1"
 agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free", "opencode/big-pickle"]
 ---
 
 # ollama-key-rotator
 
-opencode plugin that rotates up to 4 Ollama Cloud API keys with a human-like
+opencode plugin that rotates multiple Ollama Cloud API keys with a human-like
 cadence and an adaptive backoff. Built as a starter for a small multi-key
 development project.
 
@@ -22,13 +22,12 @@ cd ~/projects/ollama-key-rotator
 ln -s "$(pwd)/src/ollama-key-rotator.mjs" ~/.config/opencode/plugins/ollama-key-rotator.mjs
 ```
 
-Export 2~4 把 Ollama Cloud API key：
+Export 2+ 把 Ollama Cloud API key（env 優先於 `~/.config/opencode/ollama-keys.json`）：
 
 ```bash
 export OLLAMA_API_KEY_A="..."
 export OLLAMA_API_KEY_B="..."
-export OLLAMA_API_KEY_C="..."   # optional
-export OLLAMA_API_KEY_D="..."   # optional
+export OLLAMA_API_KEY_E="..."   # 任意字尾皆可，動態收集所有 OLLAMA_API_KEY_*
 ```
 
 重啟 opencode。
@@ -41,7 +40,7 @@ npx -y bun test tests/
 
 ## 功能
 
-- 最多 4 把 Ollama Cloud key 自動輪替（`globalThis.fetch` monkey-patch）
+- 自動輪替 N 把 Ollama Cloud key（`globalThis.fetch` monkey-patch；動態收集所有 `OLLAMA_API_KEY_*` env）
 - 切換節流：兩次切換至少 20s 間隔
 - 失敗升級冷卻：rate=60s, auth=5min, quota= **fixed 5h** , weekly= **fixed 7d**
 - `auth` 累犯 3 次 → **Hard Retirement**，`pick()` 跳過，需手動復活
@@ -60,6 +59,8 @@ npx -y bun test tests/
 v0.2 — Hard Retirement + 持久化 + Cooldown 規則修正
 
 v0.5 — Weekly Request Waterline（比率式週警示，experiment-backed）
+
+v0.5.1 — `loadKeys()` 動態收集 `OLLAMA_API_KEY_*`，修復新增 key 被忽略（見 CHANGELOG）
 
 ## Weekly Warning 說明
 

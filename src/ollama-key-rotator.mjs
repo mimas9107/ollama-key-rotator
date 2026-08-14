@@ -263,12 +263,10 @@ class Rotator {
 }
 
 function loadKeys() {
-  const keys = [
-    process.env.OLLAMA_API_KEY_A,
-    process.env.OLLAMA_API_KEY_B,
-    process.env.OLLAMA_API_KEY_C,
-    process.env.OLLAMA_API_KEY_D,
-  ].filter(Boolean)
+  const keys = Object.entries(process.env)
+    .filter(([k]) => k.startsWith("OLLAMA_API_KEY_"))
+    .map(([, v]) => v)
+    .filter(Boolean)
   if (keys.length) return keys
   try {
     const f = process.env.OLLAMA_KEY_ROTATOR_KEYS ||

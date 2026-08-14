@@ -311,12 +311,10 @@ function wlog(msg: string) {
 }
 
 function loadKeys(): string[] {
-  const keys = [
-    process.env.OLLAMA_API_KEY_A,
-    process.env.OLLAMA_API_KEY_B,
-    process.env.OLLAMA_API_KEY_C,
-    process.env.OLLAMA_API_KEY_D,
-  ].filter((k): k is string => !!k)
+  const keys = Object.entries(process.env)
+    .filter(([k]) => k.startsWith("OLLAMA_API_KEY_"))
+    .map(([, v]) => v as string)
+    .filter(Boolean)
   if (keys.length) return keys
   try {
     const f = process.env.OLLAMA_KEY_ROTATOR_KEYS ||

@@ -2,13 +2,23 @@
 name: "ollama-key-rotator"
 description: "版本變更記錄"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/07/31 11:30:00"
-project_version: "0.5.0"
-document_version: "1.0.0"
+modified_date: "2026/08/14 15:30:00"
+project_version: "0.5.1"
+document_version: "1.0.1"
 agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free", "opencode/big-pickle"]
 ---
 
 # CHANGELOG
+
+## [0.5.1] — 2026-08-14
+
+### Fixed
+
+- **`loadKeys()` 改為動態收集所有 `OLLAMA_API_KEY_*` env**（原寫死 `A`~`D`）
+  - 症狀：新增第 5 把 key 放 `OLLAMA_API_KEY_E` 被忽略，rotator 仍只用舊 4 把
+  - 根因：env 優先於 `ollama-keys.json`，且 A~D 有值就提早 return，新 key 永不載入
+  - 修法：`Object.entries(process.env)` 過濾 `OLLAMA_API_KEY_` prefix，以後加 E/F/G 不用再改程式
+  - 驗證：`tsc --noEmit` 0 error；node 模擬確認 A+E 皆收集、不誤抓 `OLLAMA_API_KEY`（無字尾）
 
 ## [0.5.0] — 2026-07-31
 

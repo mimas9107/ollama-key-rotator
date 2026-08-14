@@ -1,6 +1,6 @@
 {
   "name": "ollama-key-rotator",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "opencode plugin: rotate multiple Ollama Cloud API keys with human-like cadence and adaptive backoff",
   "type": "module",
   "main": "src/ollama-key-rotator.ts",

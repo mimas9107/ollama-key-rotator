@@ -2,9 +2,9 @@
 name: "ollama-key-rotator"
 description: "技術規格文件 — 多 key 輪替 plugin 的演算法、狀態機與 I/O 規範"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/07/31 11:30:00"
-project_version: "0.5.0"
-document_version: "1.2.0"
+modified_date: "2026/08/14 15:30:00"
+project_version: "0.5.1"
+document_version: "1.2.1"
 agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free", "opencode/big-pickle"]
 ---
 
@@ -139,7 +139,7 @@ return { warned, crited }
 
 | 名稱 | 必填 | 用途 |
 |------|------|------|
-| `OLLAMA_API_KEY_A` ~ `D` | 至少 2 個 | API key 來源 |
+| `OLLAMA_API_KEY_*` | 至少 2 個 | API key 來源（v0.5.1 起動態收集所有字尾，原寫死 `A`~`D`） |
 | `OLLAMA_KEY_ROTATOR_LOG` | 否 | log 檔路徑，預設 `/tmp/ollama-key-rotator.log` |
 | `OLLAMA_KEY_ROTATOR_STATE` | 否 | state 檔路徑，預設 `~/.config/opencode/ollama-key-rotator-state.json` |
 | `OLLAMA_WEEKLY_REQUEST_CAP` | 否 | weekly request 配額上限，預設 `668`（2026-07-31 實測） |
