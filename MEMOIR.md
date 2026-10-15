@@ -320,17 +320,40 @@ tokens 視角（model-budget）= 模型效率的真相。
 
 兩個 state 檔各寫各的，輪換決策可同時參考 → 更平滑。
 
-## 2026-07-31 — model-budget-monitor prototype（v0.4.0-dev）
+## 2026-10-15 — opencode 2.0 V2 Plugin 遷移 + 本機 localhost 側寫診斷
 
-### 起因
+### 背景
 
-key-rotator 是失敗驅動（硬著陸）：收到 429 才換 key。`weeklyCount` 只計成功次數，
-無法預測配額何時耗盡。dev/plan1 決定做 soft-landing：精確 token 計數 + 水位線預警。
+opencode 2.0.0 破壞性改版，V1 plugin 完全不載入。另一台電腦升級後 plugin 失效。
 
-### 決策
+### opencode 2.0 V2 遷移（已完成）
 
-| 決策點 | 選擇 |
-|--------|------|
-| 切換範圍 | 只計數與警示，不自動切換 model/key |
-| Token 計數 | 注入 `stream_options.include_usage` + tee 串流取真實 usage |
-| 配額基數 | env 可調 + 429 回饋自動校正（-5
+| V1 | V2 |
+|---|---|
+| `export default async ({ client })` | `Plugin.define({ id, setup(ctx) })` |
+| `client.tui.showToast` / `appendPrompt` | `ctx.tui.showToast` / `ctx.tui.appendPrompt` |
+| `wlog()` 自寫 log | `ctx.log.info()` / `ctx.log.error()` |
+| `"plugin": [...]` config key | `"plugins": [...]` |
+| `import { Plugin } from "@opencode-ai/plugin"` | `import { Plugin } from "@opencode/plugin"` |
+
+### 攔截觸發條件（v0.5，硬編碼）
+
+- **key-rotator**：`urlStr.includes("ollama.com")` — 所有 ollama.com 請求
+- **model-budget**：`urlStr.includes("ollama.com") && urlStr.includes("/v1/chat/completions")`
+
+### 診斷鐵則（localhost:11434 症狀）
+
+另一台電腦請求打到 `http://localhost:11434/v1`（本機 ollama），plugin 完全不攔截。
+
+**症狀**：`/tmp/ollama-key-rotator.log` 一直沒有 `intercepted:` 與 `injected key=` 訊息。
+
+**診斷流程**：
+1. `tail -f /tmp/ollama-key-rotator.log` — 無訊息 = 請求不是打 ollama.com
+2. `opencode.json` 的 `provider` 區塊 — 有無 `ollama` (非 cloud) provider 指向 localhost
+3. 對話使用的模型名稱是否在 `ollama-cloud.models` 清單內 — 若不在，opencode fallback 到其他 provider
+
+**結論**：log 空白 = provider 設定問題，非 plugin 壞了。Plugin 攔截邏輯只看 HTTP 目標域名，不因 provider 而變。
+
+### 本次記憶儲存環境
+
+agentmemory MCP 與 Redis 皆不可用（可能因 ollama cloud 配額耗盡無法連線），fallback 寫入 MEMOIR.md。
