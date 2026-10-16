@@ -2,9 +2,9 @@
 name: "ollama-key-rotator"
 description: "opencode plugin: rotate multiple Ollama Cloud API keys with human-like cadence and adaptive backoff"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/08/14 15:30:00"
-project_version: "0.5.1"
-document_version: "1.1.1"
+modified_date: "2026/10/16 12:10:00"
+project_version: "0.6.0"
+document_version: "1.1.3"
 agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free", "opencode/big-pickle"]
 ---
 
@@ -113,6 +113,32 @@ npx -y tsc --noEmit
 
 # 改完程式後，重啟 opencode 才生效
 ```
+
+## 測試工具
+
+`scripts/` 下有兩個工具，用來驗證 plugin 真的載入並攔截請求：
+
+```bash
+# 1) 健康檢查（三層：config 鍵 / plugin 列舉 / log 是否成長）
+./scripts/plugin-healthcheck.sh          # exit 0 = 全綠
+
+# 2) 請求攔截探針（對指定 provider/model 送一次請求，只印本次新增的 log）
+./scripts/request-probe.sh ollama-cloud/gpt-oss-20b-cloud
+./scripts/request-probe.sh openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
+```
+
+`request-probe.sh` 以 byte-offset diff 只顯示本次新增的 `/tmp/*.log` 行；出現
+`intercepted:` + `injected key=` 即代表路由攔截與注入正常（`exit 0`）。
+
+| 切到的模型 | baseURL | 會攔截的 plugin | 觀察 log |
+|---|---|---|---|
+| `ollama-cloud/*` | `https://ollama.com/v1` | key-rotator + model-budget | `/tmp/ollama-key-rotator.log`、`/tmp/ollama-model-budget-monitor.log` |
+| `openrouter/*` | `https://openrouter.ai/api/v1` | openrouter-key-rotator | `/tmp/openrouter-key-rotator.log` |
+| 其他（agnes、opencode…） | — | 都不會（負控制） | 三個 log 皆無新行 |
+
+> 模型本身回 402/404（方案未授權／無額度）時，攔截仍會發生；只要看得到
+> `intercepted:` + `injected key=` 就代表 plugin 正常。`model-budget` 的
+> `count model=… tokens=…` 只在 HTTP 200 時出現。
 
 ## Compatibility
 

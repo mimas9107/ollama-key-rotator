@@ -211,7 +211,7 @@ function scopeLabel(scope) {
   return scope.startsWith("total:") ? "key " + scope.slice(6) : scope
 }
 
-function notify(client, alerts, keyId) {
+function notify(ui, alerts, keyId) {
   const alert = alerts?.crit ?? alerts?.warn
   if (!alert) return
   const pct = Math.round(alert.ratio * 100)
@@ -219,16 +219,16 @@ function notify(client, alerts, keyId) {
   Promise.resolve().then(async () => {
     try {
       if (alerts.crit) {
-        await client.tui.showToast({ body: { message: `[model-budget] ${label} 本週用量達 ${pct}%，建議收尾目前任務或切換輕量模型`, variant: "error" } })
-        await client.tui.appendPrompt({ body: { text: `\n\n> [model-budget 警示] ${label} 本週用量已達 ${pct}%，建議收尾目前任務或切換輕量模型。` } })
+        await ui?.toast?.(`[model-budget] ${label} 本週用量達 ${pct}%，建議收尾目前任務或切換輕量模型`, "error")
+        await ui?.appendPrompt?.(`\n\n> [model-budget 警示] ${label} 本週用量已達 ${pct}%，建議收尾目前任務或切換輕量模型。`)
       } else {
-        await client.tui.showToast({ body: { message: `[model-budget] ${label} 本週用量達 ${pct}%，請留意配額`, variant: "warning" } })
+        await ui?.toast?.(`[model-budget] ${label} 本週用量達 ${pct}%，請留意配額`, "warning")
       }
     } catch (e) { wlog(`notify failed: ${e?.message ?? e}`) }
   })
 }
 
-function handleRecord(client, tracker, model, keyId, usage, alerts) {
+function handleRecord(ui, tracker, model, keyId, usage, alerts) {
   const ms = tracker.state(model)
   wlog(`count model=${model} key=${keyId || "(none)"} tokens=${usage.total} modelUsed=${ms.tokensUsed} ratio=${(ms.tokensUsed / ms.budget).toFixed(2)}`)
   if (keyId) {
@@ -237,7 +237,7 @@ function handleRecord(client, tracker, model, keyId, usage, alerts) {
   }
   if (alerts.warn) wlog(`warn model=${alerts.warn.scope} ratio=${alerts.warn.ratio.toFixed(2)} budget=${ms.budget} tokensUsed=${ms.tokensUsed}`)
   if (alerts.crit) wlog(`crit model=${alerts.crit.scope} ratio=${alerts.crit.ratio.toFixed(2)}`)
-  notify(client, alerts, keyId)
+  notify(ui, alerts, keyId)
 }
 
 async function consumeStream(stream) {
@@ -267,11 +267,11 @@ async function consumeStream(stream) {
 
 const GLOBAL_KEY = "__ollamaModelBudgetMonitor"
 
-export default async ({ client }) => {
+function ensureStarted(ui) {
   const g = globalThis[GLOBAL_KEY] = globalThis[GLOBAL_KEY] || { initialized: false, fetchPatched: false }
   if (g.initialized) {
     wlog("init skipped (cross-instance already initialized)")
-    return {}
+    return
   }
   g.initialized = true
   try {
@@ -334,7 +334,7 @@ export default async ({ client }) => {
                 consumeStream(a).then(usage => {
                   if (usage) {
                     const alerts = tracker.record(model, usage, keyId)
-                    handleRecord(client, tracker, model, keyId, usage, alerts)
+                    handleRecord(ui, tracker, model, keyId, usage, alerts)
                   }
                 }).catch(e => wlog(`stream usage parse failed: ${e?.message ?? e}`))
                 return new Response(b, { status: res.status, headers: res.headers })
@@ -345,7 +345,7 @@ export default async ({ client }) => {
                 const usage = extractUsageFromJson(obj)
                 if (usage) {
                   const alerts = tracker.record(model, usage, keyId)
-                  handleRecord(client, tracker, model, keyId, usage, alerts)
+                  handleRecord(ui, tracker, model, keyId, usage, alerts)
                 }
               }).catch(e => wlog(`json usage parse failed: ${e?.message ?? e}`))
             }
@@ -367,10 +367,32 @@ export default async ({ client }) => {
       }
       wlog("fetch patched OK")
     }
-    return {}
   } catch (err) {
     console.error("[ollama-model-budget-monitor] FATAL:", err?.message ?? err)
     wlogForce(`FATAL: ${err?.message ?? ""}`)
-    return {}
   }
+}
+
+// Dual-compat entrypoint: opencode 1.19.x calls server() and uses its hooks;
+// opencode 2.0.x reads { id } and calls setup(ctx). This plugin only patches
+// fetch (no hooks), so both halves just run ensureStarted().
+export default {
+  id: "ollama-model-budget-monitor",
+
+  async server(input) {
+    const client = input?.client
+    ensureStarted({
+      toast: (message, variant) => client?.tui?.showToast?.({ body: { message, variant } }),
+      appendPrompt: (text) => client?.tui?.appendPrompt?.({ body: { text } }),
+    })
+    return {}
+  },
+
+  async setup(ctx) {
+    ensureStarted({
+      toast: (message, variant) => ctx?.tui?.showToast?.({ message, variant }),
+      appendPrompt: (text) => ctx?.tui?.appendPrompt?.({ text }),
+    })
+    return () => {}
+  },
 }

@@ -2,13 +2,41 @@
 name: "ollama-key-rotator"
 description: "版本變更記錄"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/08/14 15:30:00"
-project_version: "0.5.1"
-document_version: "1.0.1"
+modified_date: "2026/10/16 12:10:00"
+project_version: "0.6.0"
+document_version: "1.0.3"
 agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free", "opencode/big-pickle"]
 ---
 
 # CHANGELOG
+
+## [0.6.0] — 2026-10-16
+
+### Added
+
+- **Dual-compat plugin entrypoint（同一份檔案同時支援 opencode 1.x 與 2.x）**
+  - 改用官方過渡物件形式：`export default { id, async server(input){…V1…}, async setup(ctx){…V2…} }`
+  - V1 loader 呼叫 `server()` 並採用回傳 hooks；V2 loader 讀 `id` + `setup()`；`initialized` 守衛確保只初始化一次
+  - 執行期不需 import `@opencode/plugin`（`Plugin.define()` 僅為 identity，純物件即可）
+  - V1 物件形式自 opencode `1.18.29` 起支援（本機 1.19.1 實測通過）
+  - 涵蓋 `src/ollama-key-rotator.{mjs,ts}`、`src/ollama-model-budget-monitor.mjs`
+  - toast/appendPrompt 以 adapter 注入：V1 `client.tui.showToast({ body })`、V2 `ctx.tui.showToast(...)`
+  - 取代先前 V2-only 分支 `opencode-v2-migration`
+
+- **`scripts/plugin-healthcheck.sh` 健康檢查**
+  - 三層驗證：config 鍵對應當前 opencode major（`plugin` / `plugins`）→ plugin 是否列於 config → 跑一次 `opencode debug config` 後各 `/tmp/*.log` 是否變大且含 `fetch patched OK`
+  - `exit 0` = 全綠
+
+- **`scripts/request-probe.sh` 請求攔截探針**
+  - 對指定 `provider/model` 送一次 `opencode run`，以 byte-offset diff 只列印本次新增的 `/tmp/*.log` 行（避免共用 log 互相干擾）
+  - 判準：出現 `intercepted:` + `injected key=` → 路由攔截與注入正常；`exit 0` = 觀察到攔截，`exit 1` = 請求未命中已 patch 的網域
+  - 用途：切換到 `ollama-cloud/*` 或 `openrouter/*` 模型時，驗證請求確實被對應 plugin 攔截
+
+### Notes
+
+- **plugin 程式碼雙版本相容，但 config 鍵仍隨版本不同**：1.x = `"plugin"`（單數）、2.x = `"plugins"`（複數）
+- 本機（1.19.1）驗證：`tsc --noEmit` clean、bun test 43 pass、健康檢查 all 7 passed
+- 姊妹專案 `openrouter-key-rotator` 同步套用 dual-compat（其 26 tests pass）
 
 ## [0.5.1] — 2026-08-14
 

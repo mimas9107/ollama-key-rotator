@@ -7,6 +7,7 @@ const LOG = "/tmp/ollama-key-rotator.log"
 const LOG_FD = (() => { try { return fs.openSync(LOG, "a") } catch { return -1 } })()
 
 let initialized = false
+let rotatorRef = null
 
 function wlog(msg) {
   if (!LOG_ENABLED) return
@@ -276,10 +277,10 @@ function loadKeys() {
   return []
 }
 
-export default async ({ client }) => {
+function ensureStarted(notify) {
   if (initialized) {
     wlog("init skipped (already initialized)")
-    return {}
+    return
   }
   initialized = true
   try {
@@ -287,8 +288,8 @@ export default async ({ client }) => {
     const keys = loadKeys()
     wlog("keys loaded: " + keys.length)
     if (keys.length < 2) {
-      wlog("need >=2 keys, returning empty hooks")
-      return {}
+      wlog("need >=2 keys, fetch not patched")
+      return
     }
     const weeklyRequestCap = parseInt(process.env.OLLAMA_WEEKLY_REQUEST_CAP ?? "668", 10)
     const weeklyRequestWarnRatio = parseFloat(process.env.OLLAMA_WEEKLY_REQUEST_WARN_RATIO ?? "0.77")
@@ -300,6 +301,7 @@ export default async ({ client }) => {
       weeklyRequestWarnRatio,
       weeklyRequestCritRatio,
     })
+    rotatorRef = r
 
     const originalFetch = globalThis.fetch
     wlog("original fetch: " + typeof originalFetch)
@@ -327,9 +329,9 @@ export default async ({ client }) => {
           // ponytail: fire-and-forget，toast/appendPrompt 失敗不能中斷 response 鏈
           Promise.resolve().then(async () => {
             try {
-              await client.tui.showToast({ body: { message: "[key-rotator] " + key.slice(-8) + "(" + key.length + ") 本週用量達 " + Math.round(ratio * 100) + "%（" + r.state[key].weeklyCount + "/" + r.weeklyRequestCap + " 次），建議任務作一個段落", variant: "warning" } })
+              await notify?.toast?.("[key-rotator] " + key.slice(-8) + "(" + key.length + ") 本週用量達 " + Math.round(ratio * 100) + "%（" + r.state[key].weeklyCount + "/" + r.weeklyRequestCap + " 次），建議任務作一個段落", "warning")
               if (crited) {
-                await client.tui.appendPrompt({ body: { text: "\n\n> [key-rotator 警示] 本 key 本週 API 用量已達警戒線（" + Math.round(ratio * 100) + "%），請盡快將目前任務收尾或切換至輕量任務。" } })
+                await notify?.appendPrompt?.("\n\n> [key-rotator 警示] 本 key 本週 API 用量已達警戒線（" + Math.round(ratio * 100) + "%），請盡快將目前任務收尾或切換至輕量任務。")
               }
             } catch (e) { wlog("weeklyWarn notify failed: " + (e?.message ?? e)) }
           })
@@ -359,27 +361,60 @@ export default async ({ client }) => {
     }
 
     wlog("fetch patched OK")
-
-    return {
-      event: async ({ event }) => {
-        if (event.type !== "session.error") return
-        const err = event.properties?.error
-        if (!err) return
-        const status = err.data?.statusCode
-        const msg = err.data?.message ?? ""
-        let reason = "rate"
-        if (err.name === "ProviderAuthError" || status === 401) reason = "auth"
-        else if (/weekly/i.test(msg)) reason = "weekly"
-        else if (/quota|Too Many|usage limit/i.test(msg)) reason = "quota"
-        else if (status === 429) reason = "rate"
-        if (reason === "rate" && status !== 429 && err.name !== "ProviderAuthError") return
-        r.markBad(r.currentKey, reason)
-        wlog("markBad via event reason=" + reason)
-      },
-    }
   } catch (err) {
     console.error("[ollama-key-rotator] FATAL:", err?.message ?? err)
     try { fs.writeSync(LOG_FD, `[${new Date().toISOString()}] FATAL: ${err?.message ?? ""}\n`) } catch {}
-    return {}
   }
+}
+
+function onSessionError(event) {
+  if (!event || event.type !== "session.error") return
+  const err = event.properties?.error
+  if (!err) return
+  const status = err.data?.statusCode
+  const msg = err.data?.message ?? ""
+  let reason = "rate"
+  if (err.name === "ProviderAuthError" || status === 401) reason = "auth"
+  else if (/weekly/i.test(msg)) reason = "weekly"
+  else if (/quota|Too Many|usage limit/i.test(msg)) reason = "quota"
+  else if (status === 429) reason = "rate"
+  if (reason === "rate" && status !== 429 && err.name !== "ProviderAuthError") return
+  if (!rotatorRef) return
+  rotatorRef.markBad(rotatorRef.currentKey, reason)
+  wlog("markBad via event reason=" + reason)
+}
+
+// Dual-compat entrypoint:
+//  - opencode 1.19.x calls server(input) and uses the returned hooks object.
+//  - opencode 2.0.x reads { id } and calls setup(ctx); setup may return cleanup.
+// Runtime does not need @opencode/plugin (Plugin.define is identity); the plain
+// object exposes both halves so the same file loads on either major version.
+export default {
+  id: "ollama-key-rotator",
+
+  async server(input) {
+    const client = input?.client
+    ensureStarted({
+      toast: (message, variant) => client?.tui?.showToast?.({ body: { message, variant } }),
+      appendPrompt: (text) => client?.tui?.appendPrompt?.({ body: { text } }),
+    })
+    return {
+      event: async ({ event }) => onSessionError(event),
+    }
+  },
+
+  async setup(ctx) {
+    ensureStarted({
+      toast: (message, variant) => ctx?.tui?.showToast?.({ message, variant }),
+      appendPrompt: (text) => ctx?.tui?.appendPrompt?.({ text }),
+    })
+    const unsubs = []
+    try {
+      if (ctx?.event?.subscribe) {
+        const u = ctx.event.subscribe((event) => onSessionError(event))
+        if (typeof u === "function") unsubs.push(u)
+      }
+    } catch (e) { wlog("v2 event subscribe failed: " + (e?.message ?? e)) }
+    return () => { for (const u of unsubs) { try { u() } catch {} } }
+  },
 }

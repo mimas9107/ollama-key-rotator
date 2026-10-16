@@ -2,9 +2,9 @@
 name: "ollama-key-rotator"
 description: "技術規格文件 — 多 key 輪替 plugin 的演算法、狀態機與 I/O 規範"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/08/14 15:30:00"
-project_version: "0.5.1"
-document_version: "1.2.1"
+modified_date: "2026/10/16 11:40:00"
+project_version: "0.6.0"
+document_version: "1.2.2"
 agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free", "opencode/big-pickle"]
 ---
 

@@ -2,9 +2,9 @@
 name: "ollama-key-rotator"
 description: "開發脈絡與決策記錄"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/08/14 15:30:00"
-project_version: "0.5.1"
-document_version: "1.0.1"
+modified_date: "2026/10/16 12:10:00"
+project_version: "0.6.0"
+document_version: "1.0.4"
 agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free", "opencode/big-pickle"]
 ---
 
@@ -357,3 +357,92 @@ opencode 2.0.0 破壞性改版，V1 plugin 完全不載入。另一台電腦升�
 ### 本次記憶儲存環境
 
 agentmemory MCP 與 Redis 皆不可用（可能因 ollama cloud 配額耗盡無法連線），fallback 寫入 MEMOIR.md。
+
+## 2026-10-16 — 修正：本機（opencode 1.19.1）plugin 未載入的真正 root cause
+
+### 關鍵事實
+
+本機 `opencode --version` = **1.19.1**（`/proc/<pid>/exe` 確認為 `opencode-ai/bin/opencode.exe`）；opencode 2.0.x 在**另一台**電腦。V2 遷移（上一節）是在本機做的 → **打壞了本機**。
+
+### Root causes（三層疊加）
+
+1. **config key 錯誤**：`opencode.json` 被改成 `"plugins": [...]`。1.19.1 每次啟動記 `path="[\"plugins\"]" kind=unsupported action="Omitted native setting that cannot be represented in V1"` → 整個 plugin 陣列被丟棄。1.19.1（與現行 docs）用 **`"plugin"`（單數）**。
+2. **自動探索不吃 `.mjs`**：實測（放入 `__probe.js` / `__probe.mjs` / symlink 後跑 `opencode debug config`）證實 1.19.1 plugin 自動探索只匹配 **`.js` / `.ts`**，**不含 `.mjs`**。故 ollama 的 `.mjs` plugin **只能靠 config 陣列**載入 → key 一被丟棄就全不載。
+3. **檔案已是 V2 格式**：`.mjs` 改用 `import { Plugin } from "@opencode/plugin"`（npm = 2.0.30）；1.19.1 只 bundle `@opencode-ai/plugin`（= 1.19.2）。即使被列出，import 仍失敗。
+
+> 驗證法：`opencode debug config` 看 resolved `plugin` 陣列；plugin module 一載入就會建立 `/tmp/ollama-key-rotator.log`（`src/ollama-key-rotator.mjs:10` 的 `fs.openSync(...,"a")`）——檔案不存在 = 模組沒載入。
+
+### 修復（2026-10-16）
+
+- master `git checkout` 回 V1（= HEAD）。
+- V2 版本保留在 **branch `opencode-v2-migration`（commit `6af0f3c`）**，供 2.0.x 機器使用。
+- `~/.config/opencode/opencode.json`：`"plugins"` → `"plugin"`。
+- 驗證：`opencode debug config` 已列出 `ollama-key-rotator.mjs` / `ollama-model-budget-monitor.mjs` / `openrouter-key-rotator.mjs` / `ponytail.mjs` / `opencode-antigravity-auth`；`/tmp/ollama-*.log` 出現 `init` + `fetch patched OK`。
+
+### agentmemory MCP「假死」
+
+`server unavailable key=agentmemory type=local status=failed` 是**開機時序問題**，非真的壞：`opencode mcp list` 顯示 `✓ agentmemory connected`。因 MCP 指令 `npx -y @agentmemory/mcp`（npm 解析慢）在開機競賽逾時；本 session 連續兩次失敗（02:47:59、02:50:56）→ 該 session 拿不到工具。改用直呼 CLI **`["agentmemory", "mcp"]`**（秒啟）解決。
+
+### 待驗
+
+上一節遷移表把 V2 config key 記為 `"plugins"` **存疑**——1.19.1 與現行 docs 皆為 `"plugin"` 單數；2.0.x 是否接受 `"plugins"` **待另一台驗證**。
+
+## 2026-10-16 — Dual-compat plugin（同一份檔案同時支援 opencode 1.x 與 2.x）+ 健康檢查
+
+### 決策：用官方過渡「物件形式」做雙版本相容，取代 V2-only 分支
+
+opencode 2.0 plugin 官方文件提供過渡寫法：一個物件**同時**掛 `server()`（V1 hook 入口）與 `setup(ctx)`（V2 入口）。V1 loader 呼叫 `server()` 並採用回傳的 hooks；V2 loader 讀 `id` + `setup()`。V1 物件形式自 **1.18.29** 起支援（本機 1.19.1 適用）。
+
+```js
+// 執行期不需 import "@opencode/plugin" —— Plugin.define() 只是 identity，
+// 純物件 { id, server, setup } 即可同時餵兩版 loader。
+export default {
+  id: "ollama-key-rotator",
+  async server(input) { /* V1: patch fetch, return { event } */ },
+  async setup(ctx) { /* V2: patch fetch, ctx.event.subscribe, return cleanup */ },
+}
+```
+
+- 共用邏輯抽成 `ensureStarted(notify)`（一次性、`initialized` 守衛）+ `onSessionError(event)`。
+- toast / appendPrompt 以 adapter 注入：V1 走 `client.tui.showToast({ body })`；V2 走 `ctx.tui.showToast(...)`（V2 server Context 是否真有 `tui` 待 2.0.x 驗證，故以 `?.` 保守呼叫）。
+- 套用檔案：`src/ollama-key-rotator.mjs`、`src/ollama-model-budget-monitor.mjs`、`src/ollama-key-rotator.ts`、`/home/mimas/projects/openrouter-key-rotator/src/openrouter-key-rotator.{mjs,ts}`。
+- 先前 V2-only 分支 `opencode-v2-migration`（`6af0f3c`）由此 dual-compat 取代（分支保留備查）。
+
+### 本機 1.19.1 實測
+
+- `node --check` 三檔 OK；`opencode debug config` 後 `/tmp/*.log` 出現 `init starting` / `fetch patched OK` → 證明 V1 走 `server()` 成功。
+- `tsc --noEmit` clean（兩 repo）。
+- bun test：ollama **43 pass**、openrouter **26 pass**（bun 取用 `~/.npm/_npx/*/node_modules/@oven/bun-linux-x64*/bin/bun`，因系統無 bun 在 PATH）。
+
+### config key 仍隨版本不同（程式碼相容、設定鍵不相容）
+
+- 1.x = `"plugin"`（單數）；2.x = `"plugins"`（複數）。plugin **程式碼** 已雙版本相容，但 **config 鍵** 無法同時滿足兩版。
+- 2.0 docs 稱 config「可自動正規化」（可能容忍舊鍵），**未實測**；健康檢查會偵測鍵是否對應當前 major。
+
+### 健康檢查：`scripts/plugin-healthcheck.sh`
+
+三層驗證，`exit 0` = 全綠：
+1. config 鍵是否為當前 major 預期（1→`plugin` / 2→`plugins`），並提示是否殘留另一鍵。
+2. 三個 plugin 是否列在 config plugin 陣列。
+3. 跑一次 `opencode debug config` 後，各 `/tmp/*.log` 是否變大且含 `fetch patched OK`（= 真的載入並接管 `globalThis.fetch`）。
+
+本機結果：**all 7 checks passed**（1.19.1）。
+
+## 2026-10-16 — 請求攔截探針 `scripts/request-probe.sh` + openrouter 路徑實測
+
+### 工具：`scripts/request-probe.sh`
+
+以 byte-offset diff 驗證「切到某 provider/model 時請求是否被對應 plugin 攔截」：
+
+- 記錄三支 log 的當前大小 → 跑一次 `opencode run -m <provider>/<model> "…"` → 只印出各 log 新增的行。
+- 判準：`intercepted:` + `injected key=` = 路由攔截與注入正常；`exit 0` 代表觀察到攔截；`exit 1` = 請求未命中已 patch 的網域。
+
+### 實測（本機 1.19.1，headless `opencode run -m`）
+
+- **ollama-cloud**（`gpt-oss-20b-cloud`）：`intercepted: https://ollama.com/v1/chat/completions` → `injected key=CV9Z` → `response: 404`（上游回「model not found… Try gemma4:31b-cloud, which is in the Free plan」→ 方案未授權該模型，非 plugin 問題）。
+- **openrouter**（`nvidia/nemotron-3-ultra-550b-a55b:free`）：`intercepted: https://openrouter.ai/api/v1/chat/completions` → `injected key=58c4` → **`response: 200`** ✓（付費版 `nemotron-3-ultra-550b-a55b` 則所有 key 皆 402 payment required）。
+- openrouter 失敗時可見完整輪替鏈：`markBad reason=payment/rate` → `retry with key=…`（58c4→6686→907e→283e→4eb2），並出現 `markBad via event`（`session.error` 事件 hook 亦觸發）。
+
+### 觀察：opencode 的輔助「small model」請求
+
+`opencode run -m openrouter/…` 時，除主模型外另有一筆對 `google/gemini-nano-banana-2.1` 的請求（同 provider，opencode 自動挑選的 small model），同樣被 openrouter plugin 攔截；未配置全域 `small_model` 時該筆可能 402，屬正常雜訊、非 plugin 問題。切到 ollama-cloud 模型時該輔助請求改走 ollama.com（不出現在 openrouter log）。
