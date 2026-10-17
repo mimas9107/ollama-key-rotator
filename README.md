@@ -2,9 +2,9 @@
 name: "ollama-key-rotator"
 description: "opencode plugin: rotate multiple Ollama Cloud API keys with human-like cadence and adaptive backoff"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/10/16 12:10:00"
-project_version: "0.6.0"
-document_version: "1.1.3"
+modified_date: "2026/10/17 10:50:00"
+project_version: "0.7.0"
+document_version: "1.1.5"
 agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free", "opencode/big-pickle"]
 ---
 
@@ -40,16 +40,16 @@ npx -y bun test tests/
 
 ## 功能
 
-- 自動輪替 N 把 Ollama Cloud key（`globalThis.fetch` monkey-patch；動態收集所有 `OLLAMA_API_KEY_*` env）
+- 自動輪替 N 把 Ollama Cloud key（opencode 2.x：`session hooks`；1.x：`globalThis.fetch` monkey-patch；兩者皆動態收集所有 `OLLAMA_API_KEY_*` env）
 - 切換節流：兩次切換至少 20s 間隔
 - 失敗升級冷卻：rate=60s, auth=5min, quota= **fixed 5h** , weekly= **fixed 7d**
 - `auth` 累犯 3 次 → **Hard Retirement**，`pick()` 跳過，需手動復活
 - State 持久化：`~/.config/opencode/ollama-key-rotator-state.json`
-- logEnabled 開關：state file 設 `logEnabled: false` 可關閉 log
-- Double-init guard
+- logEnabled 開關：state file 設 `logEnabled: false` 可關閉 log（亦可用 `OLLAMA_KEY_ROTATOR_LOG` 覆寫路徑）
+- **每個 location 各自註冊 hooks**（opencode 2.x 的 `setup(ctx)` 為 location-scoped；嚴禁模組層級「已註冊」守衛，否則只有第一個 location 生效）
 - 連續 5 次同一 key 觸發「建議輪替」標記
-- 訂閱 `session.error` 事件，攔 401/429/402 自動 markBad
-- retry once on failure，自動換下一把可用 key
+- `http.response` 為 markBad **唯一**來源（`401/402/429` 分類）；`session.error` 僅作診斷，不再 markBad
+- `retry` hook 對 `ollama-cloud` 的 `401/402/429` 強制立即重試，讓下一 attempt 換到新 key
 - Key mask log：只印 `…XXXX(N)`，不洩漏完整 key
 - 純函式 `Rotator` class，獨立可測
 - **Weekly Warning**：每 key 以 `weeklyCount / weeklyRequestCap` 比率計算，77% 警示、95% 緊急（`OLLAMA_WEEKLY_REQUEST_CAP/_WARN_RATIO/_CRIT_RATIO` 可調）→ toast + 輸入框附加警示
@@ -61,6 +61,10 @@ v0.2 — Hard Retirement + 持久化 + Cooldown 規則修正
 v0.5 — Weekly Request Waterline（比率式週警示，experiment-backed）
 
 v0.5.1 — `loadKeys()` 動態收集 `OLLAMA_API_KEY_*`，修復新增 key 被忽略（見 CHANGELOG）
+
+v0.6.0 — dual-compat 進入點（v1 `server()` ＋ v2 `setup()`），healthcheck / request-probe 腳本
+
+v0.7.0 — opencode 2.x session hooks 遷移 ＋ **per-location 註冊修正**（雙入口並存；此 commit 標記 `opencode-v2`）
 
 ## Weekly Warning 說明
 
@@ -136,11 +140,12 @@ npx -y tsc --noEmit
 | `openrouter/*` | `https://openrouter.ai/api/v1` | openrouter-key-rotator | `/tmp/openrouter-key-rotator.log` |
 | 其他（agnes、opencode…） | — | 都不會（負控制） | 三個 log 皆無新行 |
 
-> 模型本身回 402/404（方案未授權／無額度）時，攔截仍會發生；只要看得到
-> `intercepted:` + `injected key=` 就代表 plugin 正常。`model-budget` 的
-> `count model=… tokens=…` 只在 HTTP 200 時出現。
+> 模型本身回 402/404（方案未授權／無額度）時，攔截仍會發生；v1 看
+> `intercepted:` + `injected key=`，v2 看 `http.request … key=` 就代表 plugin
+> 正常。`model-budget` 的 `count model=… tokens=…` 只在 HTTP 200 時出現。
 
 ## Compatibility
 
-- opencode ≥ 1.17.12（plugin 使用 `.mjs`，不依賴 opencode hooks）
-- opencode < 1.17.12（需使用 `.ts` + hook 版本）
+- **opencode 2.x**：使用 session hooks（`http.request` / `http.response` / `retry`）。local plugin 由 `~/.config/opencode/plugins/` 自動探索；`plugins` 只接受目錄或套件，不可放單檔路徑
+- **opencode 1.19.x / ≥1.17.12**：使用 `globalThis.fetch` monkey-patch（`server()` 入口），單檔 plugin 路徑仍可用。若要留在 v1，請釘在 `v0.6.0` tag
+- 同一份 `src/ollama-key-rotator.mjs` 以 `server()`（v1）／`setup()`（v2）雙入口同時支援；`src/ollama-key-rotator.ts` 為型別來源

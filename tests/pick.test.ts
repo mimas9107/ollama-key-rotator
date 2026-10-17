@@ -58,6 +58,31 @@ describe("pick()", () => {
   })
 })
 
+describe("hasHealthy()", () => {
+  test("true for a fresh rotator", () => {
+    expect(make().hasHealthy()).toBe(true)
+  })
+
+  test("false when every key is cooling down", () => {
+    const r = make(t0)
+    for (const k of KEYS) r.state[k] = { ok: false, nextAt: t0 + 60_000, consecutive: 0 }
+    expect(r.hasHealthy()).toBe(false)
+  })
+
+  test("true once a cooling key's nextAt has passed", () => {
+    const r = make(t0)
+    for (const k of KEYS) r.state[k] = { ok: false, nextAt: t0 + 60_000, consecutive: 0 }
+    r.state[KEYS[0]].nextAt = t0 - 1
+    expect(r.hasHealthy()).toBe(true)
+  })
+
+  test("ignores retired keys even if not cooling", () => {
+    const r = make(t0)
+    for (const k of KEYS) r.state[k] = { ok: false, nextAt: 0, consecutive: 0, retired: true }
+    expect(r.hasHealthy()).toBe(false)
+  })
+})
+
 describe("markBad()", () => {
   test("first failure -> 1x cooldown", () => {
     const r = make(t0)

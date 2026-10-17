@@ -2,9 +2,9 @@
 name: "ollama-key-rotator"
 description: "技術規格文件 — 多 key 輪替 plugin 的演算法、狀態機與 I/O 規範"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/10/16 11:40:00"
-project_version: "0.6.0"
-document_version: "1.2.2"
+modified_date: "2026/10/17 10:35:00"
+project_version: "0.7.0"
+document_version: "1.3.1"
 agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free", "opencode/big-pickle"]
 ---
 
@@ -153,10 +153,14 @@ return { warned, crited }
 | `src/ollama-key-rotator.mjs`  | opencode plugin（ESM, active） |
 | `src/ollama-key-rotator.ts`   | TypeScript source（供測試 import Rotator） |
 
-### 5.3 Fetch interception
+### 5.3 Request interception
 
-Plugin 不依賴 opencode hooks（opencode 1.17.12 不 dispatch hooks 給 npm-based providers）。
-改用 `globalThis.fetch` monkey-patch，攔截所有 `https://ollama.com/` 請求：
+opencode 1.x 不 dispatch hooks 給 npm-based providers（1.17.12 起），故 1.x 走
+**`globalThis.fetch` monkey-patch**；opencode 2.x 的 provider 請求改走 **native
+HTTP pipeline**，不再經過 `globalThis.fetch`，因此 2.x 走 **session hooks**。
+同一份檔案以 `server()`（v1）/ `setup(ctx)`（v2）雙入口支援兩者。
+
+**v1 — `globalThis.fetch` patch（`patchFetchV1()`）**
 
 1. 包裝原始 `Request` 為 `new Request(input, init)`（保留 method/body/headers）
 2. 呼叫 `Rotator.use()` 選 key
@@ -165,11 +169,31 @@ Plugin 不依賴 opencode hooks（opencode 1.17.12 不 dispatch hooks 給 npm-ba
 5. 若 response 為 401/402/429 → `markBad` → 換 key retry（最多一次）
 6. 將 response 注入為最終結果
 
-### 5.4 event hook（輔助）
+**v2 — session hooks（`registerV2Hooks(ctx)`）**
 
-| Hook    | 觸發                  | 行為                                       |
-|---------|-----------------------|--------------------------------------------|
-| `event` | `session.error`       | 攔 `ProviderAuthError` / `APIError` 401/429 → `markBad(currentKey)` |
+| Hook            | 觸發 | 行為 |
+|-----------------|------|------|
+| `http.request`  | 每個 native provider request（URL 含 `ollama.com`） | `event.request.headers.set("Authorization", "Bearer <key>")`；`keyBySession.set(event.sessionID, key)`；log `SWITCHED`/`revived` |
+| `http.response` | 每個 response | `200` → `recordSuccess`；`401/402/429` → 依 body 分類 `markBad(key, reason)` |
+| `retry`         | provider failure 分類後 | `providerID==="ollama-cloud"` 且 `error.status∈{401,402,429}` 且 `hasHealthy()` → `event.decision = { retry:true, delay:0 }`，下一 attempt 重跑 `http.request` 而輪替 |
+
+`http.response` 是 markBad 的**唯一來源**（避免與 event hook 雙重計數）。
+
+**註冊範圍（重要）**：opencode v2 **每個 location 各呼叫一次 `setup(ctx)`，且 session
+hooks 為 location-scoped**。因此 `registerV2Hooks()` 必須**每次 setup 都註冊**，不可用
+模組層級「已註冊」布林守衛（曾導致只有第一個 location 生效，其餘 location 完全沒有
+hooks）。同一 `Request` 物件以模組層級 `WeakSet` 追蹤，確保最多輪替一次。setup 回傳的
+disposer 會 dispose 本次註冊的 hooks 與 event 訂閱。
+
+### 5.4 event hook（輔助，v2 為 AsyncIterable）
+
+v1：`server()` 回傳 `{ event }`；v2：`setup()` 以 `for await (const e of
+ctx.event.subscribe({ signal }))` 訂閱。**僅做診斷輸出**（`session.error
+name= status= msg=`），不負責 markBad。
+
+| Hook    | 觸發            | 行為 |
+|---------|-----------------|------|
+| `event` | `session.error` | log `session.error name= status= msg=`（診斷） |
 
 ### 5.5 Log 格式
 

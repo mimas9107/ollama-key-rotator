@@ -246,6 +246,16 @@ export class Rotator {
     return { key: this.currentKey, switched, revived, consecutive: st.consecutive }
   }
 
+  // True when at least one key is usable right now (not retired and not in cooldown).
+  // Used to decide whether forcing a retry can actually rotate onto a fresh key.
+  hasHealthy(): boolean {
+    const now = this.now()
+    return this.keys.some(k => {
+      const st = this.state[k]
+      return !!st && !st.retired && (st.ok || now >= st.nextAt)
+    })
+  }
+
   private save(): void {
     if (!this.persistPath) return
     try {
@@ -296,7 +306,7 @@ function requireFS() {
 }
 
 const MASK = (k: string) => `…${k.slice(-4)}(${k.length})`
-const LOG = "/tmp/ollama-key-rotator.log"
+const LOG = process.env.OLLAMA_KEY_ROTATOR_LOG || "/tmp/ollama-key-rotator.log"
 let logFd = -1
 try { logFd = requireFS().openSync(LOG, "a") } catch {}
 
@@ -304,6 +314,11 @@ let LOG_ENABLED = true
 
 function wlog(msg: string) {
   if (!LOG_ENABLED) return
+  const line = `[${new Date().toISOString()}] ${msg}\n`
+  if (logFd >= 0) { try { requireFS().writeSync(logFd, line) } catch {} }
+}
+
+function wlogForce(msg: string) {
   const line = `[${new Date().toISOString()}] ${msg}\n`
   if (logFd >= 0) { try { requireFS().writeSync(logFd, line) } catch {} }
 }
@@ -333,131 +348,234 @@ function defaultPersistPath(): string {
 
 let initialized = false
 let rotatorRef: Rotator | null = null
+let notifyRef: UiAdapter | null = null
+// sessionID -> key currently injected, so a response can be attributed to its key.
+const keyBySession = new Map<string, string>()
+// Physical Request objects already handled. opencode runs setup once per location and
+// session hooks are location-scoped; this WeakSet guarantees a given request is rotated
+// at most once even if more than one registration ever sees the same event object.
+const rotatedRequests = new WeakSet<object>()
 
 type UiAdapter = {
   toast?: (message: string, variant: string) => any
   appendPrompt?: (text: string) => any
 }
 
-function ensureStarted(notify: UiAdapter) {
-  if (initialized) return
+function getRotator(notify?: UiAdapter): Rotator | null {
+  if (notify) notifyRef = notify
+  if (initialized) { wlog("init skipped (already initialized)"); return rotatorRef }
   initialized = true
   try {
     wlog("init starting")
     const keys = loadKeys()
     wlog(`keys loaded: ${keys.length}`)
     if (keys.length < 2) {
-      wlog("need ≥2 keys, fetch not patched")
-      return
+      wlog("need ≥2 keys, rotator disabled")
+      return null
     }
     const weeklyRequestCap = parseInt(process.env.OLLAMA_WEEKLY_REQUEST_CAP ?? "668", 10)
     const weeklyRequestWarnRatio = parseFloat(process.env.OLLAMA_WEEKLY_REQUEST_WARN_RATIO ?? "0.77")
     const weeklyRequestCritRatio = parseFloat(process.env.OLLAMA_WEEKLY_REQUEST_CRIT_RATIO ?? "0.95")
-    const r = new Rotator({ keys, persistPath: defaultPersistPath(), weeklyRequestCap, weeklyRequestWarnRatio, weeklyRequestCritRatio })
-    rotatorRef = r
-
-    const originalFetch = globalThis.fetch
-    wlog(`original fetch: ${typeof originalFetch}`)
-    globalThis.fetch = (async (input: any, init?: any) => {
-      const urlStr = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url
-      if (!urlStr || !urlStr.includes("ollama.com")) {
-        return originalFetch(input, init)
-      }
-
-      wlog(`intercepted: ${urlStr.slice(0, 80)}`)
-      const { key } = r.use()
-      init = { ...init, headers: { ...init?.headers, Authorization: `Bearer ${key}` } }
-      wlog(`injected key=${key.slice(-4)}`)
-
-      const res = await originalFetch(input, init)
-      wlog(`response: ${res.status}`)
-
-      if (res.status === 200) {
-        const { warned, crited } = r.recordSuccess(key)
-        if (warned) {
-          wlog(`weeklyWarn triggered for key=${MASK(key)} count=${r.state[key].weeklyCount}`)
-          const ratio = (r.state[key]?.weeklyCount ?? 0) / r.weeklyRequestCap
-          // ponytail: fire-and-forget, toast/appendPrompt failure must not break the response chain
-          Promise.resolve().then(async () => {
-            try {
-              await notify?.toast?.(`[key-rotator] ${keyId(key)} 本週用量達 ${Math.round(ratio * 100)}%（${r.state[key].weeklyCount}/${r.weeklyRequestCap} 次），建議任務作一個段落`, "warning")
-              if (crited) {
-                await notify?.appendPrompt?.("\n\n> [key-rotator 警示] 本 key 本週 API 用量已達警戒線（" + Math.round(ratio * 100) + "%），請盡快將目前任務收尾或切換至輕量任務。")
-              }
-            } catch (e: any) { wlog(`weeklyWarn notify failed: ${e?.message}`) }
-          })
-        }
-      }
-
-      if (res.status === 429 || res.status === 401 || res.status === 402) {
-        let reason: FailReason = "rate"
-        if (res.status === 401) reason = "auth"
-        else if (res.status === 402) reason = "quota"
-        else {
-          const body = await res.clone().text().catch(() => "")
-          if (/weekly/i.test(body)) reason = "weekly"
-          else if (/quota|usage limit/i.test(body)) reason = "quota"
-        }
-        r.markBad(key, reason)
-        wlog(`markBad reason=${reason} status=${res.status}`)
-        const { key: key2 } = r.use()
-        init.headers = { ...init.headers, Authorization: `Bearer ${key2}` }
-        wlog(`retry with key=${key2.slice(-4)}`)
-        return originalFetch(input, init)
-      }
-
-      return res
-    }) as typeof fetch
-    wlog("fetch patched OK")
+    rotatorRef = new Rotator({ keys, persistPath: defaultPersistPath(), weeklyRequestCap, weeklyRequestWarnRatio, weeklyRequestCritRatio })
+    return rotatorRef
   } catch (err: any) {
     console.error("[ollama-key-rotator] FATAL:", err?.message ?? err)
-    try { wlog(`FATAL: ${err?.message ?? ""}`) } catch {}
+    try { wlogForce(`FATAL: ${err?.message ?? ""}`) } catch {}
+    return null
   }
 }
 
+// Map an HTTP status (+ optional body) to a cooldown reason. Single source of truth
+// for both the v1 fetch path and the v2 http.response hook.
+async function classifyResponse(res: any): Promise<FailReason> {
+  if (res.status === 401) return "auth"
+  if (res.status === 402) return "quota"
+  let body = ""
+  try { body = await res.clone().text() } catch {}
+  if (body) wlog(`  429 body: ${String(body).slice(0, 200).replace(/\s+/g, " ")}`)
+  if (/weekly/i.test(body)) return "weekly"
+  if (/quota|usage limit/i.test(body)) return "quota"
+  return "rate"
+}
+
+function handleSuccess(r: Rotator | null, key: string | undefined) {
+  if (!r || !key) return
+  const { warned, crited } = r.recordSuccess(key)
+  if (!warned) return
+  const st = r.state[key]
+  const ratio = (st?.weeklyCount ?? 0) / r.weeklyRequestCap
+  wlog(`weeklyWarn key=${MASK(key)} count=${st?.weeklyCount ?? 0}/${r.weeklyRequestCap}`)
+  // ponytail: fire-and-forget, toast/appendPrompt failure must not break the response chain
+  Promise.resolve().then(async () => {
+    try {
+      await notifyRef?.toast?.(`[key-rotator] ${keyId(key)} 本週用量達 ${Math.round(ratio * 100)}%（${st?.weeklyCount ?? 0}/${r.weeklyRequestCap} 次），建議任務作一個段落`, "warning")
+      if (crited) {
+        await notifyRef?.appendPrompt?.("\n\n> [key-rotator 警示] 本 key 本週 API 用量已達警戒線（" + Math.round(ratio * 100) + "%），請盡快將目前任務收尾或切換至輕量任務。")
+      }
+    } catch (e: any) { wlog(`weeklyWarn notify failed: ${e?.message}`) }
+  })
+}
+
+// ---- opencode 1.x: globalThis.fetch patch (v1 still routes provider calls through fetch) ----
+function patchFetchV1(r: Rotator) {
+  const originalFetch = globalThis.fetch
+  wlog(`v1: original fetch: ${typeof originalFetch}`)
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const urlStr = typeof input === "string" ? input : input instanceof URL ? input.href : input?.url
+    if (!urlStr || !urlStr.includes("ollama.com")) {
+      return originalFetch(input, init)
+    }
+
+    wlog(`v1 intercepted: ${urlStr.slice(0, 80)}`)
+    const { key, switched, revived } = r.use()
+    wlog(`v1 injected key=${MASK(key)}${switched ? ` SWITCHED(from ${MASK(r.previousKey)})` : ""}${revived ? " revived" : ""}`)
+
+    const req = new Request(input, init)
+    req.headers.set("Authorization", `Bearer ${key}`)
+
+    let res = await originalFetch(req)
+    wlog(`v1 response: ${res.status}`)
+
+    if (res.status === 200) handleSuccess(r, key)
+
+    if (res.status === 429 || res.status === 401 || res.status === 402) {
+      const reason = await classifyResponse(res)
+      r.markBad(key, reason)
+      wlog(`v1 markBad reason=${reason} status=${res.status} key=${MASK(key)}`)
+      const { key: key2 } = r.use()
+      wlog(`v1 retry with key=${MASK(key2)}`)
+      const req2 = new Request(input, init)
+      req2.headers.set("Authorization", `Bearer ${key2}`)
+      res = await originalFetch(req2)
+      wlog(`v1 retry response: ${res.status}`)
+      if (res.status === 200) handleSuccess(r, key2)
+    }
+
+    return res
+  }) as typeof fetch
+  wlog("v1 fetch patched OK")
+}
+
+// ---- opencode 2.x: session hooks over the native provider HTTP path ----
+async function registerV2Hooks(ctx: any): Promise<any[]> {
+  if (!ctx?.session?.hook) { wlog("v2: ctx.session.hook unavailable, hooks not registered"); return [] }
+  const r = rotatorRef
+  if (!r) { wlog("v2: no rotator, hooks not registered"); return [] }
+  // NOTE: no module-level "already registered" guard. opencode calls setup once per
+  // location and session hooks are location-scoped, so every location must register
+  // its own hooks. A global guard silently starved every location after the first.
+  const regs: any[] = []
+
+  // Inject a rotated key on every request the ollama-cloud provider sends.
+  regs.push(await ctx.session.hook("http.request", (event: any) => {
+    try {
+      const req = event?.request
+      const url = req?.url ?? ""
+      if (!url.includes("ollama.com")) return
+      if (rotatedRequests.has(req)) return
+      rotatedRequests.add(req)
+      const rr = rotatorRef
+      if (!rr) return
+      const { key, switched, revived } = rr.use()
+      req.headers.set("Authorization", `Bearer ${key}`)
+      keyBySession.set(event.sessionID, key)
+      wlog(`http.request kind=${event.kind} key=${MASK(key)}${switched ? ` SWITCHED(from ${MASK(rr.previousKey)})` : ""}${revived ? " revived" : ""}`)
+    } catch (e: any) { wlog(`http.request hook error: ${e?.message ?? e}`) }
+  }))
+
+  // Observe the response: record weekly usage on success, mark the key on failure.
+  regs.push(await ctx.session.hook("http.response", async (event: any) => {
+    try {
+      const res = event?.response
+      if (!res) return
+      const url = res.url ?? ""
+      const key = keyBySession.get(event.sessionID)
+      if (!url.includes("ollama.com") && !key) return
+      const status = res.status
+      wlog(`http.response status=${status} kind=${event.kind} key=${key ? MASK(key) : "?"}`)
+      if (status === 200) { handleSuccess(rotatorRef, key); return }
+      if ((status === 429 || status === 401 || status === 402) && key && rotatorRef) {
+        const reason = await classifyResponse(res)
+        rotatorRef.markBad(key, reason)
+        wlog(`markBad reason=${reason} status=${status} key=${MASK(key)}`)
+      }
+    } catch (e: any) { wlog(`http.response hook error: ${e?.message ?? e}`) }
+  }))
+
+  // Force a quick retry on a failing key; the next attempt re-runs http.request and
+  // therefore rotates onto a different key. Skip when no healthy key remains.
+  regs.push(await ctx.session.hook("retry", (event: any) => {
+    try {
+      if (event?.model?.providerID !== "ollama-cloud") return
+      const status = event?.error?.status
+      if (status !== 429 && status !== 401 && status !== 402) return
+      const rr = rotatorRef
+      if (!rr) return
+      if (!rr.hasHealthy()) { wlog(`retry: no healthy key left (status=${status})`); return }
+      event.decision = { retry: true, delay: 0 }
+      wlog(`retry forced status=${status} attempt=${event.attempt}`)
+    } catch (e: any) { wlog(`retry hook error: ${e?.message ?? e}`) }
+  }))
+
+  wlog(`v2 hooks registered (loc=${ctx?.location?.directory ?? "?"}): http.request/http.response/retry`)
+  return regs
+}
+
+function subscribeEvents(ctx: any): Array<() => void> {
+  const unsubs: Array<() => void> = []
+  try {
+    if (ctx?.event?.subscribe) {
+      // v2 exposes the event stream as an AsyncIterable; abort it during cleanup.
+      const controller = new AbortController()
+      void (async () => {
+        try {
+          for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+            onSessionError(event)
+          }
+        } catch (e: any) { wlog(`v2 event stream error: ${e?.message ?? e}`) }
+      })()
+      unsubs.push(() => controller.abort())
+    }
+  } catch (e: any) { wlog(`v2 event subscribe failed: ${e?.message ?? e}`) }
+  return unsubs
+}
+
+// Diagnostics only. Key marking is driven by the http.response hook to avoid the
+// double-counting that occurred when both paths marked the same failure.
 function onSessionError(event: any) {
   if (!event || event.type !== "session.error") return
   const err = event.properties?.error
   if (!err) return
   const status = err.data?.statusCode
   const msg = err.data?.message ?? ""
-  let reason: FailReason = "rate"
-  if (err.name === "ProviderAuthError" || status === 401) reason = "auth"
-  else if (msg.includes("weekly")) reason = "weekly"
-  else if (/quota|Too Many|usage limit/i.test(msg)) reason = "quota"
-  else if (status === 429) reason = "rate"
-  if (reason === "rate" && status !== 429 && err.name !== "ProviderAuthError") return
-  if (!rotatorRef) return
-  rotatorRef.markBad(rotatorRef.currentKey, reason)
-  wlog(`markBad via event reason=${reason}`)
+  wlog(`session.error name=${err.name} status=${status} msg=${String(msg).slice(0, 200)}`)
 }
 
-// Dual-compat entrypoint: opencode 1.19.x calls server() and uses its hooks;
-// opencode 2.0.x reads { id } and calls setup(ctx). Same file, either version.
+// Dual-compat entrypoint: opencode 1.x calls server(input); opencode 2.x reads
+// { id } and calls setup(ctx). Same file, either major version.
 export default {
   id: "ollama-key-rotator",
 
   async server(input: any) {
     const client = input?.client
-    ensureStarted({
+    const r = getRotator({
       toast: (message: string, variant: string) => client?.tui?.showToast?.({ body: { message, variant } }),
       appendPrompt: (text: string) => client?.tui?.appendPrompt?.({ body: { text } }),
     })
+    if (r) patchFetchV1(r)
     return { event: async ({ event }: any) => onSessionError(event) }
   },
 
   async setup(ctx: any) {
-    ensureStarted({
+    getRotator({
       toast: (message: string, variant: string) => ctx?.tui?.showToast?.({ message, variant }),
       appendPrompt: (text: string) => ctx?.tui?.appendPrompt?.({ text }),
     })
-    const unsubs: Array<() => void> = []
-    try {
-      if (ctx?.event?.subscribe) {
-        const u = ctx.event.subscribe((event: any) => onSessionError(event))
-        if (typeof u === "function") unsubs.push(u)
-      }
-    } catch (e: any) { wlog(`v2 event subscribe failed: ${e?.message ?? e}`) }
-    return () => { for (const u of unsubs) { try { u() } catch {} } }
+    const regs = await registerV2Hooks(ctx)
+    const unsubs = subscribeEvents(ctx)
+    return () => {
+      for (const reg of regs) { try { reg?.dispose?.() } catch {} }
+      for (const u of unsubs) { try { u() } catch {} }
+    }
   },
 }

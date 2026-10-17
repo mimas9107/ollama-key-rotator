@@ -2,13 +2,100 @@
 name: "ollama-key-rotator"
 description: "開發脈絡與決策記錄"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/10/16 12:10:00"
-project_version: "0.6.0"
-document_version: "1.0.4"
+modified_date: "2026/10/17 10:35:00"
+project_version: "0.7.0"
+document_version: "1.0.6"
 agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free", "opencode/big-pickle"]
 ---
 
 # MEMOIR — 開發脈絡與決策記錄
+
+## 2026-10-17 — opencode 2.x 輪替失效與 hooks 遷移（v0.7.0）
+
+### 症狀
+
+使用者回報：TUI 上用 ollama cloud `nemotron-3-ultra` 送出一則 `hi`，但
+`/tmp/ollama-key-rotator.log` 完全沒有 `intercepted:` / `injected key=`
+紀錄。三個 plugin（ollama-key-rotator、ollama-model-budget-monitor、
+openrouter-key-rotator）的 log 都只有 init。
+
+### 診斷
+
+- opencode 2.0.29 已改為 **client/server**：`opencode`（TUI）+ `opencode.exe
+  serve --service`（server）。plugin 跑在 server（以 `/proc/<pid>/fd` 確認
+  log fd 在 PID 5782）。
+- server 的對外連線只有 `opencode.ai` / `api.opencode.ai`（big-pickle）與
+  本機 `127.0.0.1:11434`；`ollama.com`（34.36.133.15）**完全沒有連線**，
+  證明該 session 沒打 ollama cloud。
+- 但真正的根因：**v2 的 provider 請求走 native HTTP pipeline，不再經過
+  `globalThis.fetch`**，所以 v1 的 monkey-patch 攔不到任何請求。（init log
+  仍會印 `fetch patched OK`，因為 patch 動作本身成功，只是沒人走那條路。）
+- v2 文件明確：`chat.headers` → `ctx.session.hook("model.request" |
+  "http.request")`；「V1 plugin implementations do not run in V2」。
+
+### 決策：v2 用 session hooks，v1 保留 fetch patch
+
+- `setup(ctx)` 註冊 `http.request` / `http.response` / `retry` 三個 hooks。
+- `http.request`：對 URL 含 `ollama.com` 的 native `Request` 設
+  `Authorization`；以 `event.sessionID` 記住該次用的 key。
+- `http.response`：`200` 記 `recordSuccess`；`401/402/429` 依 body 分類
+  `markBad`（**唯一** markBad 來源）。
+- `retry`：`hasHealthy()` 為真時強制 `{ retry:true, delay:0 }`，讓下一
+  attempt 重跑 `http.request` 輪替到新 key。
+- `event` 訂閱改為 v2 的 **AsyncIterable**（`for await (const e of
+  ctx.event.subscribe({ signal }))`），只做診斷，不再 markBad（避免雙重計數
+  ——推測是先前「70 秒內 5 把全被標 weekly」的幫兇之一）。
+- v1 走 `patchFetchV1()`，行為與舊版一致（修正版 request header 處理）。
+
+### 根因（追加）：v2 hooks 為 location-scoped，模組層級守衛餓死後續 location
+
+第一輪修完後實測：**hooks 有註冊、卻完全不觸發**。用 `opencode run
+--standalone`（單一 location）測試時一切正常 → 一度誤判「`http.request` 對
+npm-based provider 不生效」。
+
+真正原因：opencode v2 **每個 location 各呼叫一次 `setup(ctx)`，且 session
+hooks 是 location-scoped**。共用 service 一次載入多個 location（啟動 log 可見
+plugin 被載入兩次、setup 跑兩次），而 `registerV2Hooks()` 用模組層級
+`hooksRegistered` 布林守衛 → **只有第一個 location 註冊成功**，其餘 location
+的 session 完全沒有 hooks，log 自然整片空白。
+
+佐證（scratch server：`opencode serve --port …`，於 `/tmp/opencode/locA`、
+`locB` 各發一次請求）：
+- 修正前：只有 locA 印 `http.request … key=`，locB 完全沒有。
+- 修正後：兩個 location 都印 `v2 hooks registered (loc=…)` 與
+  `http.request … key=`，且不同 session 會 `SWITCHED`。
+
+修法：
+- 移除 `hooksRegistered` 全域守衛，**每次 `setup` 都註冊**；回傳的 disposer
+  只清自己那批 hooks 與 event 訂閱。
+- 加模組層級 `rotatedRequests: WeakSet`，以 `event.request` 物件去重，保證同一
+  請求最多輪替一次（防任何重複註冊造成雙重輪替）。
+
+### 順帶觀察：provider model id 與 config 不符
+
+`~/.config/opencode/opencode.json` 的 `ollama-cloud.models` 用了不存在的
+`gemma4-31b-cloud` / `gpt-oss-120b-cloud` 等 id；ollama 實際 id 為
+`gemma4:31b` / `gpt-oss:120b` / `nemotron-3-super` / `nemotron-3-ultra`。
+不存在的 id 會在前端就被拒（`model "x" not found. Try …`），**根本不會發出
+HTTP request**，所以也不可能觸發 hooks。`-m ollama-cloud/nemotron-3-ultra`
+等真實 id 可正常通過（opencode 會由 provider 探索）。屬 config 議題，非
+plugin bug。
+
+### 決策：opencode.json 由 `plugin` 改 `plugins`
+
+v2 的 `plugins` 只接受 directory/package，單檔路徑會 warn
+`configured plugin path must be a directory`。local plugin 由
+`~/.config/opencode/plugins/` 自動探索（以未列於 config 的 `rtk.ts` 仍被載入
+證實），因此移除單檔 entries，只留 `opencode-antigravity-auth@latest`。
+
+### 待驗證
+
+- `retry` hook 是否會重跑 `http.request`（文件明言「不揭露下次 attempt 的
+  內部實作」）。若否，需改以 `model.request` 注入或改在 response 階段處理。
+  （已確認 `model.request` 會觸發，含 `event.headers`，可作為備案。）
+- 姊妹 plugin（budget-monitor、openrouter-key-rotator）仍為 fetch patch，在
+  v2 同樣失效，待另行遷移。**注意**：它們若也要用 v2 hooks，必須同樣避免
+  模組層級「已註冊」守衛（location-scoped 陷阱）。
 
 ## 2026-07-01 — 從 plugin 升格為專案（initial）
 

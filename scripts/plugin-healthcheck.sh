@@ -4,9 +4,11 @@
 # Verifies three layers:
 #   1. the global opencode config uses the plugin key this opencode major expects
 #      (1.x -> "plugin", 2.x -> "plugins"),
-#   2. every plugin is listed in the config's plugin array,
+#   2. every plugin is reachable (1.x: listed in the config plugin array;
+#      2.x: auto-discovered from ~/.config/opencode/plugins/),
 #   3. every plugin actually loads at runtime: its /tmp log grows after a fresh
-#      `opencode debug config` and contains "fetch patched OK".
+#      `opencode debug config` and contains a load marker
+#      (v1: "fetch patched OK", v2: "v2 hooks registered").
 #
 # Exit 0 = all green. Non-zero = at least one FAIL. Overridable env:
 #   OPENCODE_CONFIG           path to opencode.json
@@ -87,7 +89,13 @@ PY
         KEY_MISSING)  bad "config key \"$want_key\" MISSING for opencode $major.x" ;;
         OTHER_PRESENT) info "note: \"$other_key\" also present (ignored by opencode $major.x)" ;;
         PLUGIN)
-          if [ "$2" = OK ]; then ok "listed in config: $3"; else bad "NOT listed in config: $3"; fi ;;
+          if [ "$2" = OK ]; then
+            ok "listed in config: $3"
+          elif [ "$major" -ge 2 ]; then
+            info "not listed (v2 auto-discovers ~/.config/opencode/plugins/): $3"
+          else
+            bad "NOT listed in config: $3"
+          fi ;;
       esac
     done <<< "$res"
   fi
@@ -116,11 +124,13 @@ for p in "${PLUGINS[@]}"; do
     continue
   fi
   if grep -q "fetch patched OK" "$f"; then
-    ok "$p: loaded + fetch patched (log +$((now - pre[$p])) bytes)"
+    ok "$p: loaded + fetch patched, v1 (log +$((now - pre[$p])) bytes)"
+  elif grep -q "v2 hooks registered" "$f"; then
+    ok "$p: loaded + v2 hooks registered (log +$((now - pre[$p])) bytes)"
   elif grep -q "need >=" "$f"; then
     info "$p: loaded but <2 keys present (add keys)"
   else
-    bad "$p: reloaded but no 'fetch patched OK'"
+    bad "$p: reloaded but no load marker ('fetch patched OK' / 'v2 hooks registered')"
   fi
 done
 

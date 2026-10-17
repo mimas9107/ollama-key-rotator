@@ -3,7 +3,8 @@
 #
 # Sends ONE prompt through opencode using the given model, then prints only the
 # new lines each plugin appended to its /tmp log, so you can see the
-# "intercepted:" / "injected key=" trigger without the logs being noisy.
+# interception trigger without the logs being noisy
+# (v1: "intercepted:" / v2: "http.request ... key=").
 #
 # Usage:
 #   request-probe.sh <provider>/<model> ["prompt"]
@@ -43,7 +44,7 @@ for f in "${LOGS[@]}"; do
     echo "--- $f  (+$new bytes) ---"
     tail -c +$((off[$f] + 1)) "$f"
     echo
-    if tail -c +$((off[$f] + 1)) "$f" | grep -q 'intercepted:'; then
+    if tail -c +$((off[$f] + 1)) "$f" | grep -Eq 'intercepted:|http\.request .*key='; then
       hit=1
     fi
   fi

@@ -2,13 +2,48 @@
 name: "ollama-key-rotator"
 description: "版本變更記錄"
 created_date: "2026/07/01 03:50:00"
-modified_date: "2026/10/16 12:10:00"
-project_version: "0.6.0"
-document_version: "1.0.3"
+modified_date: "2026/10/17 10:35:00"
+project_version: "0.7.0"
+document_version: "1.0.5"
 agent_sign: ["mimas", "opencode/minimax-m3", "opencode/deepseek-v4-flash-free", "opencode/big-pickle"]
 ---
 
 # CHANGELOG
+
+## [0.7.0] — 2026-10-17
+
+### Fixed
+
+- **opencode 2.x 真正的輪替迴歸：`globalThis.fetch` monkey-patch 在 v2 完全失效**
+  - 症狀：v2.0.29 下 plugin 有載入（init log 正常）但 `/tmp/ollama-key-rotator.log` 永遠沒有 `intercepted:` / `injected key=`，key 從未輪替、狀態也未輸出
+  - 根因：opencode v2 改為 **client/server 架構 + native provider HTTP pipeline**；provider 請求不再經過 `globalThis.fetch`，因此 v1 時代的 fetch patch 攔不到任何東西（`OLLAMA` 三個 rotator/budget plugin 全部同時失效）
+  - 修法：`setup(ctx)` 改用官方 v2 session hooks
+    - `ctx.session.hook("http.request", …)`：於 native `Request` 上 `headers.set("Authorization", "Bearer <key>")` 注入輪替 key（事件帶 `sessionID` / `model` / `kind`）
+    - `ctx.session.hook("http.response", …)`：觀察回應；`200` 記 `recordSuccess`，`401/402/429` 依 body 分類後 `markBad`
+    - `ctx.session.hook("retry", …)`：對 ollama-cloud 的 `429/401/402` 強制 `{ retry: true, delay: 0 }`，讓下一次 attempt 重新經過 `http.request` 而輪替到新 key；`hasHealthy()` 為 false 時不強制（避免 all-bad 迴圈）
+  - `event` 訂閱改為 v2 的 **AsyncIterable** API（`for await (const e of ctx.event.subscribe({ signal }))`），僅做診斷輸出，不再重複 markBad（避免與 `http.response` 雙重計數）
+  - v1 路徑（`server()` + `patchFetchV1()`）保留，`server()`/`setup()` 雙入口維持 dual-compat
+
+- **v2 hooks 只在第一個 location 生效（本輪真正的關鍵根因）**：`registerV2Hooks()` 原本用模組層級 `hooksRegistered` 布林守衛避免重複註冊，但 opencode v2 **每個 location 各呼叫一次 `setup(ctx)`，且 session hooks 是 location-scoped**。第一個 location 註冊成功後，其餘 location（以及之後的 reload）全被守衛跳過 → 這些 location 的 session 完全沒有 hooks，日誌毫無輸出
+  - 佐證：以 `opencode serve` 起 scratch server，於 `/tmp/opencode/locA`、`locB` 各發一次請求；修正前只有 locA 有 hook、locB 完全沒有；修正後兩個 location 都出現 `v2 hooks registered (loc=…)` 與 `http.request … key=`
+  - 修法：移除全域守衛，改為**每次 `setup` 都註冊**（各自回傳 disposer 清理）；並以模組層級 `WeakSet` 追蹤已處理的 `Request` 物件，確保同一請求最多輪替一次
+  - 觀測澄清：`opencode run --standalone`（單一 location）自始即正常，先前因此被誤判為「v2 hooks 完全沒生效」；實際上共用 service 是多 location，第二個之後的 location 沒被註冊
+
+- **`logEnabled` 診斷增強**：init 時寫入 `logEnabled from state:`；`http.response` / `retry` / `session.error` 皆輸出；429 body 前 200 字元寫入 `429 body:` 行
+
+### Added
+
+- `Rotator.hasHealthy()`：判斷是否仍有可用 key（非 retired 且非冷卻中），供 retry 決策使用；`tests/pick.test.ts` 新增 4 個測試（fresh / 全冷卻 / 已到 nextAt / 全 retired）
+
+### Changed
+
+- `OLLAMA_KEY_ROTATOR_LOG` env 覆寫支援（`src/ollama-key-rotator.{ts,mjs}`）
+
+### Notes
+
+- **`opencode.json` 同步調整**：`"plugin"`（V1 單數）→ `"plugins"`（V2 複數），並移除單檔路徑 entries（v2 要求 directory/package；local plugin 由 `~/.config/opencode/plugins/` 自動探索載入）
+- 姊妹 plugin（`ollama-model-budget-monitor`、`openrouter-key-rotator`）仍為 fetch patch，**在 v2 同樣失效，待另行遷移**
+- 驗證：`bunx tsc --noEmit` 0 error；`bun test` 47 pass；`node --check` OK；`opencode serve` scratch 雙 location 實測兩個 location 皆註冊並輸出 `http.request … key=`
 
 ## [0.6.0] — 2026-10-16
 

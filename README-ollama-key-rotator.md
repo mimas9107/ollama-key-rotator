@@ -2,9 +2,9 @@
 name:          "README-ollama-key-rotator.md"
 description:   "opencode plugin: rotate multiple Ollama Cloud API keys with human-like cadence and adaptive backoff; model-budget monitor for token usage"
 created_date:  "2026/07/01 03:50:00"
-modified_date: "2026/10/16 12:10:00"
-project_version: "0.6.0"
-document_version: "1.1.3"
+modified_date: "2026/10/17 10:50:00"
+project_version: "0.7.0"
+document_version: "1.1.5"
 agent_sign: ['human/mimas', 'opencode/minimax-m3', 'opencode/deepseek-v4-flash-free']
 ---
 
@@ -47,32 +47,49 @@ export OLLAMA_API_KEY_B="..."
 export OLLAMA_API_KEY_E="..."   # arbitrary suffix ok
 ```
 
-The plugin source lives in this repo at `src/ollama-key-rotator.ts`. opencode
+The plugin source lives in this repo at `src/ollama-key-rotator.mjs`. opencode
 loads it from `~/.config/opencode/plugins/`, so symlink it there:
 
 ```bash
-ln -s "$(pwd)/src/ollama-key-rotator.ts" ~/.config/opencode/plugins/ollama-key-rotator.ts
+ln -s "$(pwd)/src/ollama-key-rotator.mjs" ~/.config/opencode/plugins/ollama-key-rotator.js
 ```
 
-Restart opencode. The plugin is loaded automatically; no extra config.
+Restart opencode. The plugin is loaded automatically from the plugins
+directory; no extra config entry is needed (opencode 2.x rejects single-file
+paths in `plugins` — entries must be directories or packages).
 
 If fewer than 2 keys are present, the plugin logs a warning to
-`/tmp/ollama-key-rotator.log` and returns an empty hook set, so the rest of
-opencode runs normally. Override the log path with `OLLAMA_KEY_ROTATOR_LOG`.
+`/tmp/ollama-key-rotator.log` and does nothing, so the rest of opencode runs
+normally. Override the log path with `OLLAMA_KEY_ROTATOR_LOG`.
 
 ## What it does
 
 ### Hooks
 
-| Hook              | Purpose                                                                |
-|-------------------|------------------------------------------------------------------------|
-| `event`           | Listens for `session.error` events; marks current key bad on 401/429.  |
-| `chat.headers`    | Injects `Authorization: Bearer <key>` for `ollama-cloud` provider.    |
+opencode 2.x routes provider calls through its own native HTTP pipeline, so the
+plugin registers **session hooks** (v1 still uses the `globalThis.fetch` patch):
+
+| Hook                | Purpose                                                                     |
+|---------------------|-----------------------------------------------------------------------------|
+| `http.request`      | Injects `Authorization: Bearer <key>` on every `ollama.com` request.        |
+| `http.response`     | On `200` records weekly usage; on `401/402/429` classifies and marks the key bad. |
+
+### Per-location registration (v2)
+
+opencode 2.x calls `setup(ctx)` once **per location** (where session is created).
+Session hooks are **location-scoped** — each location must register its own hooks.
+A module-level "already registered" guard will block subsequent locations and
+leave their sessions without hooks. Each setup therefore registers fresh hooks,
+returns its own disposer, and uses a module-level `WeakSet` to track handled
+`Request` objects so a single request is rotated at most once.
+| `retry`             | Forces an immediate retry on `ollama-cloud` `401/402/429` so the next attempt rotates onto a fresh key. |
+| `event`             | Subscribes to the server event stream for diagnostics (`session.error`).    |
 
 ### Provider filter
 
-Only `providerID === "ollama-cloud"` is touched. Other providers pass through
-unmodified. The model field is read but not rewritten.
+Only requests whose URL contains `ollama.com` are touched (and the `retry`
+hook additionally checks `providerID === "ollama-cloud"`). Other providers pass
+through unmodified.
 
 ### Key selection (`pick()`)
 
@@ -88,10 +105,12 @@ Order of preference:
 
 ### Failure handling (`markBad()`)
 
-Triggered by `session.error` event when the error is:
+Triggered by the `http.response` hook (status → reason):
 
-- `ProviderAuthError` (any status, usually 401), or
-- `APIError` with `statusCode === 401 | 429`.
+- `401` → `auth`
+- `402` → `quota`
+- `429` → `weekly` if the body matches `/weekly/i`, else `quota` if it matches
+  `/quota|usage limit/i`, else `rate`
 
 Behavior:
 
@@ -170,10 +189,11 @@ ollama-key-rotator/
 └── README-ollama-key-rotator.md
 ```
 
-`~/.config/opencode/plugins/ollama-key-rotator.mjs` is a symlink to
+`~/.config/opencode/plugins/ollama-key-rotator.js` is a symlink to
 `src/ollama-key-rotator.mjs`, and
-`~/.config/opencode/plugins/ollama-model-budget-monitor.mjs` is a symlink to
-`src/ollama-model-budget-monitor.mjs`.
+`~/.config/opencode/plugins/ollama-model-budget-monitor.js` is a symlink to
+`src/ollama-model-budget-monitor.mjs`. Both siblings still use the v1
+`globalThis.fetch` patch and therefore **do not work on opencode 2.x yet**.
 
 ## License
 
